@@ -1,180 +1,232 @@
 # Remote Screen QR
 
-QR-based remote Android screen access tool for remote support, device testing, and MDM.
+**Remote Screen QR** is a low-latency, QR-paired Android screen sharing and remote monitoring solution. It enables an operator to initiate a live view session from a web browser dashboard and securely pair an Android device by scanning a dynamic QR code.
 
-> ⚠️ **Authorized use only** — for administering devices you own or have explicit
-> permission to support. MediaProjection always requires on-device user consent.
+> ⚠️ **Authorized use only**: This software is intended for administering devices you own or have explicit authorization to support. Android `MediaProjection` always enforces on-device consent.
 
-## Architecture
+---
+
+## Architecture & How It Works
 
 ```
-[Device app] --MediaProjection--> [WebSocket relay] <--[Operator dashboard]
-              ^__________ QR contains pairing token (one-time, 120s TTL) __________|
+┌────────────────────────────────┐                 ┌─────────────────────────────┐
+│       Operator Dashboard       │                 │     Android Device (App)    │
+│  (HTML5 / Canvas / JavaScript) │                 │  (Kotlin / MediaProjection) │
+└───────────────┬────────────────┘                 └──────────────┬──────────────┘
+                │                                                 │
+  1. Requests /pair?d=device-01                                   │
+  2. Renders styled pairing QR                                    │
+                │                                  3. Scans QR code (ZXing)
+                │                                  4. Requests screen capture permission
+                │                                                 │
+                ▼                                                 ▼
+        ┌────────────────────────────────────────────────────────────────┐
+        │                      Relay Server (Node.js)                    │
+        │                     WebSocket & Pairing Hub                    │
+        └────────────────┬───────────────────────────────┬───────────────┘
+                         │                               │
+         5. Connects as  │                               │ 5. Connects as
+            role=viewer  │                               │    role=device
+                         │       6. Binary JPEG Frames   │
+                         │◀──────────────────────────────│
+                         │      (Low-latency Stream)     │
+                         ▼                               │
+              Renders to HTML5 Canvas                    ▼
 ```
 
-## Components
+### Protocol & Lifecycle Flow
 
-| Folder        | Tech           | Purpose                    |
-| ------------- | -------------- | --------------------------- |
-| `android-app` | Kotlin, OkHttp | Screen capture + WS stream  |
-| `server`      | Node.js, ws    | Pairing + relay (wss/TLS)   |
-| `dashboard`   | HTML/JS        | Live viewer + QR generator  |
+1. **Pairing Initiation:** The operator opens the dashboard and specifies a Device ID (e.g., `device-01`). The dashboard requests `GET /pair?d=device-01` from the relay server.
+2. **Token Minting:** The server signs a short-lived JSON Web Token (JWT) containing `{ d: deviceId, jti: uuid }` valid for 120 seconds.
+3. **QR Generation:** The dashboard formats the pairing URL as `rsx://<host>?t=<token>&d=<deviceId>` and renders a styled QR code.
+4. **Scanning & Consent:** The Android device scans the QR code using its integrated camera scanner, extracts the relay host, token, and device ID, and prompts the user for Android `MediaProjection` consent.
+5. **WebSocket Handshake:** 
+   - Android connects to `ws://<host>:8443/ws?role=device&d=<deviceId>&t=<token>`.
+   - Dashboard connects to `ws://<host>:8443/ws?role=viewer&d=<deviceId>&t=<token>`.
+   - The relay validates that the JWT is cryptographically signed, unexpired, and strictly belongs to `d=<deviceId>`.
+6. **Live Screen Streaming:** Android captures screen buffers via `VirtualDisplay`, compresses them to JPEG on a dedicated background thread, and sends binary frames. The relay routes the binary frames directly to the paired viewer session.
+7. **Session Teardown:** When either peer disconnects or the JWT lifetime expires, the relay cleanly releases the session slots.
+
+---
+
+## Repository Structure
+
+```
+remote-screen-qr/
+├── server/                 # Node.js WebSocket relay server
+│   ├── src/
+│   │   ├── index.js        # HTTP server, pairing API, WebSocket lifecycle
+│   │   ├── auth.js         # JWT signing and verification
+│   │   └── pairing.js      # Session registry, connection routing & backpressure
+│   ├── .env                # Runtime environment configuration
+│   └── package.json        # Dependencies (ws, jsonwebtoken, qrcode, dotenv)
+│
+├── dashboard/              # Operator live viewer and QR generator web UI
+│   ├── index.html          # Dashboard interface and layout
+│   ├── qr-generator.js     # QR code styling and canvas rendering
+│   └── viewer.js           # Live canvas frame renderer & WebSocket client
+│
+├── android-app/            # Native Android streaming application
+│   └── app/
+│       ├── build.gradle    # Android build config, SDK 34, dependencies
+│       └── src/main/
+│           ├── AndroidManifest.xml
+│           ├── java/com/example/screensharing/
+│           │   ├── MainActivity.kt         # Entry point, permissions, QR result handler
+│           │   ├── QrScannerActivity.kt    # Camera QR code scanner (ZXing)
+│           │   └── ScreenStreamService.kt  # MediaProjection capture & WS streaming
+│           └── res/                        # Layouts, themes, and string resources
+└── README.md
+```
 
 ---
 
 ## Prerequisites
 
-- Node.js **≥ 18** (uses `require("crypto").randomUUID`, top-level `--watch`)
-- Python 3 (only used to serve the dashboard's static files) — or any static file server
-- Android Studio (Giraffe+) if you're building the Android app
+Before starting, ensure your system has:
+- **Node.js** $\ge 18.0$ (for server relay)
+- **Python 3** (or any static HTTP file server for dashboard)
+- **Android Studio** (Giraffe+ / Hedgehog) or Android SDK with platform tools $\ge 34$
+- **Network:** An Android device and your computer connected to the **same local Wi-Fi / LAN network** (or a publicly reachable domain with reverse proxy).
 
 ---
 
-## Quick Start (verified working steps)
+## Step-by-Step Execution Guide
 
-### 1. Server
+### Step 1: Find Your Computer's LAN IP Address
 
-The `.env.example` file lives at the **repo root**, not inside `server/`. Run this from the
-**repository root**, not from inside `server/`:
+Because the physical Android phone will connect to your relay over the network, `localhost` will not work from the phone. You need your computer's local IP address.
 
-```bash
-# from the repo root
-cp .env.example server/.env
-```
-
-Then edit `server/.env` and set a real secret:
-
-```bash
-# generate a strong secret
-openssl rand -hex 32
-```
-
-Paste that value in as `JWT_SECRET=...` inside `server/.env`. Leaving the placeholder
-(`change_me_generate_with_openssl_rand_hex_32`) works for local testing but should never
-be used anywhere reachable outside your machine.
-
-```bash
-cd server
-npm install
-npm start
-```
-
-You should see:
-
-```
-Relay listening on :8443
-Pairing endpoint:   http://localhost:8443/pair?d=device-01
-```
-
-Sanity-check it's alive:
-
-```bash
-curl "http://localhost:8443/pair?d=device-01"
-```
-
-This should return JSON containing `deviceId`, `token`, `payload`, and `qrDataUrl`. If it
-instead crashes the server with `secretOrPrivateKey must have a value`, your `.env` isn't
-being picked up — see [Troubleshooting](#troubleshooting--debugging).
-
-### 2. Dashboard
-
-```bash
-cd dashboard
-python3 -m http.server 8080
-# open http://localhost:8080
-```
-
-Before opening it, apply the fix in [Troubleshooting](#troubleshooting--debugging) — the
-"Generate Pairing QR" button will not work out of the box.
-
-### 3. Android App
-
-Open `android-app/` in Android Studio → Build → Install on device. Grant the screen
-capture (MediaProjection) permission when prompted; the app will not stream frames
-without it.
+- **Linux / macOS:**
+  ```bash
+  ip route get 1.1.1.1 | awk '{print $7}'
+  # or
+  ifconfig | grep "inet "
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias "Wi-Fi*","Ethernet*" | Select-Object IPAddress
+  ```
+*Example IP:* `192.168.1.50`
 
 ---
 
-## Environment Variables
+### Step 2: Configure and Start the Relay Server
 
-| Variable             | Default (from `.env.example`)                    | Notes |
-| --------------------- | ------------------------------------------------- | ----- |
-| `JWT_SECRET`           | `change_me_generate_with_openssl_rand_hex_32`      | **Required.** Server crashes on the first `/pair` request without a real value. Generate with `openssl rand -hex 32`. |
-| `PORT`                 | `8443`                                             | Port the relay listens on. |
-| `TOKEN_TTL_SECONDS`    | `120`                                              | How long a pairing QR stays valid. |
-| `PUBLIC_WS_URL`        | `ws://YOUR_COMPUTER_LAN_IP:8443/ws`                | Used to build the QR payload host. Replace `YOUR_COMPUTER_LAN_IP` with your machine's actual LAN IP if the phone is a separate device on the same network. `localhost` will not work from the phone. |
+1. Navigate to the `server/` directory:
+   ```bash
+   cd server
+   ```
 
----
+2. Configure `server/.env` (a template is available in `.env.example` at root):
+   ```bash
+   cp ../.env.example .env
+   ```
 
-## Troubleshooting / Debugging
+3. Edit `.env` and set your computer's actual LAN IP:
+   ```env
+   JWT_SECRET=generate_with_openssl_rand_hex_32
+   PORT=8443
+   TOKEN_TTL_SECONDS=120
+   PUBLIC_WS_URL=ws://192.168.1.50:8443/ws
+   ```
+   *(Replace `192.168.1.50` with the LAN IP found in Step 1).*
 
-These are the actual failure modes reproduced while testing this repo — not
-hypothetical ones.
+4. Install dependencies and launch the server:
+   ```bash
+   npm install
+   npm start
+   ```
 
-### `cp: cannot stat '.env.example': No such file or directory`
-You're running `cp .env.example .env` from inside `server/`. The file is at the repo
-root. Fix:
-```bash
-# from the repo root
-cp .env.example server/.env
-```
-Delete any stray file literally named `.env.example .env` at the repo root if present —
-it's a leftover mistake, not a real config file, and dotenv will not read it.
+   You should see:
+   ```
+   Relay listening on :8443
+   Pairing endpoint:   http://localhost:8443/pair?d=device-01
+   ```
 
-### Server crashes immediately on `/pair`:
-```
-Error: secretOrPrivateKey must have a value
-    at auth.js:4 (mintPairingToken)
-```
-`JWT_SECRET` is undefined — either `server/.env` doesn't exist, or you're launching
-`node` from the wrong working directory (dotenv loads `.env` relative to `process.cwd()`,
-so `npm start` must be run from inside `server/`). This is an **unhandled exception that
-kills the whole process**, so every future request will fail (connection refused) until
-you restart the server with a valid secret in place. If you're modifying the server code
-yourself, wrap the `/pair` handler body in a `try/catch` and return a `500` instead of
-letting it crash the process.
-
-### Browser console: `Uncaught ReferenceError: QrGen is not defined`
-`dashboard/index.html` loads `viewer.js` but never loads `qr-generator.js`, even though
-`viewer.js` calls `window.QrGen.buildQr(...)` and `window.QrGen.qrPayload(...)`. Add the
-missing script tag **before** `viewer.js` in `dashboard/index.html`:
-```html
-<script src="https://cdn.jsdelivr.net/npm/qr-code-styling@1.6.0/lib/qr-code-styling.min.js"></script>
-<script src="qr-generator.js"></script>  <!-- was missing -->
-<script src="viewer.js"></script>
-```
-
-### Dashboard says "Failed to reach relay"
-`dashboard/viewer.js` hardcodes `http://localhost:8443`. This only works if the browser
-running the dashboard is on the same machine as the relay server. If you're opening the
-dashboard on a phone or a different computer, either:
-- Run the dashboard on the same machine as the relay and access it via that machine's
-  LAN IP, or
-- Edit the `fetch(...)` calls in `viewer.js` to point at the relay's real LAN IP/hostname
-  instead of `localhost`.
-
-### QR scans but the Android app never connects
-- Confirm `PUBLIC_WS_URL` in `server/.env` uses your computer's actual LAN IP (not
-  `localhost` or `127.0.0.1`) — the phone can't resolve either of those to your machine.
-- Pairing tokens expire after `TOKEN_TTL_SECONDS` (120s by default) — regenerate the QR
-  if too much time passed between generating it and scanning it.
-- Only one device and one viewer are allowed per `deviceId` at a time
-  (`server/src/pairing.js`). If a stale connection is still holding the slot, restart the
-  relay or use a different `deviceId`.
-
-### Using `wss://` in production
-The relay itself speaks plain `ws://` (see `server/src/index.js` — it uses
-`http.createServer`, not `https`). For real TLS, terminate `wss://` at a reverse proxy
-(nginx, Caddy, a load balancer) in front of the relay, or wrap the server with
-`https.createServer` and cert files yourself — the code as shipped does not do this for
-you despite the docs describing TLS as "enforced in production."
+5. Verify the server is responding:
+   ```bash
+   curl "http://localhost:8443/pair?d=device-01"
+   ```
+   The endpoint will return a JSON payload with `deviceId`, `token`, and `qrDataUrl`.
 
 ---
 
-## Security
+### Step 3: Launch the Operator Dashboard
 
-- One-time, short-TTL JWT embedded in the QR payload
-- TLS (wss://) must be terminated in front of the relay in production (see above — not
-  automatic)
-- One viewer per pairing token
-- Auto-shutdown when the pairing token expires
+1. In a new terminal window, navigate to the `dashboard/` folder:
+   ```bash
+   cd dashboard
+   ```
+
+2. Start a static file server:
+   ```bash
+   python3 -m http.server 8080
+   ```
+
+3. Open your browser:
+   - On the same machine: [http://localhost:8080](http://localhost:8080)
+   - From another computer on the LAN: `http://192.168.1.50:8080`
+
+4. In the dashboard:
+   - Enter your desired Device ID (default is `device-01`).
+   - Click **"Generate Pairing QR"**. The styled QR code will appear.
+   - Click **"Connect Viewer"** to place the dashboard in listening mode.
+
+---
+
+### Step 4: Build and Install the Android App
+
+1. Open `android-app/` in **Android Studio**.
+2. Connect your Android phone via USB (with **USB Debugging** enabled) or set up wireless debugging.
+3. Click **Run $\blacktriangleright$** in Android Studio to build and install the application on your device.
+   *(Or build via CLI: `./gradlew assembleDebug` and install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`).*
+
+---
+
+### Step 5: Pair and Stream the Screen
+
+1. Open **Remote Screen QR** on your Android device.
+2. Tap **"Scan QR"** and point the camera at the QR code displayed on the Operator Dashboard.
+3. The WebSocket URL and pairing token will automatically populate.
+4. Tap **"Start Streaming"**.
+5. Grant the on-screen **MediaProjection** system consent prompt (*"Start recording or casting with Remote Screen QR?"*).
+6. The dashboard canvas will immediately start rendering the live screen of your Android device!
+7. To finish the session, tap **"Stop"** in the mobile app or click **"Disconnect"** in the dashboard.
+
+---
+
+## Security & Production Hardening
+
+- **JWT Device Isolation:** Each token is cryptographically signed and bound to a specific `deviceId`. Connections are rejected if the query parameter does not match the token subject claim.
+- **Enforced Single Viewer / Single Device:** The relay registry strictly permits at most one device and one viewer per active session ID.
+- **Relay Backpressure Protection:** If a viewer network lags, frames are safely dropped rather than buffering indefinitely in Node.js memory.
+- **TLS Termination for Production (`wss://`):**
+  For deployment across public networks, terminate TLS at a reverse proxy (such as Caddy or Nginx) in front of port `8443`:
+  ```nginx
+  server {
+      server_name relay.yourdomain.com;
+      listen 443 ssl http2;
+
+      location / {
+          proxy_pass http://127.0.0.1:8443;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_set_header Host $host;
+      }
+  }
+  ```
+  Set `PUBLIC_WS_URL=wss://relay.yourdomain.com/ws` in `server/.env`.
+
+---
+
+## Troubleshooting
+
+| Issue | Cause | Solution |
+| :--- | :--- | :--- |
+| **Android fails to connect after scanning QR** | `PUBLIC_WS_URL` in `.env` is set to `localhost` | Replace `localhost` in `server/.env` with your computer's LAN IP (e.g., `192.168.1.50`), restart the server, and regenerate the QR. |
+| **Connection refused from Android** | Firewall blocking port `8443` | Ensure incoming TCP connections on port `8443` are allowed through your OS firewall (`sudo ufw allow 8443/tcp`). |
+| **QR Code expired** | Token TTL exceeded (120s) | Click **"Generate Pairing QR"** on the dashboard to mint a fresh token and scan again. |
+| **Device slot already taken (4002)** | Stale connection on same `deviceId` | Restart the relay server or enter a different Device ID (e.g., `device-02`) in the dashboard. |
+| **Screen capture permission denied** | User cancelled on-screen prompt | Tap **"Start Streaming"** again and select **"Start now"** on the Android system permission dialog. |

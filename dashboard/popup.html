@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Remote Screen — Standalone Pop-up Display</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
+
+  :root {
+    --bg:          #0b1220;
+    --surface:     #131c2e;
+    --surface-2:   #1a2540;
+    --border:      #2a3a5c;
+    --text:        #f4f7fc;
+    --text-muted:  #a9b7d0;
+    --accent:      #3d8bff;
+    --accent-hover:#6aa5ff;
+    --success:     #2fd47f;
+    --warning:     #ffc233;
+    --danger:      #ff5c6c;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Dedicated Pop-up Screen Frame (Strict Perfect Square Corners) */
+  .popup-frame {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+    background: var(--surface);
+    border: 2px solid var(--border);
+    border-radius: 0px !important; /* Perfect square corners */
+    overflow: hidden;
+  }
+
+  /* Titlebar (Strict Square Corners) */
+  .popup-titlebar {
+    background: var(--surface-2);
+    border-bottom: 2px solid var(--border);
+    border-radius: 0px !important; /* Perfect square corners */
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    border-radius: 999px;
+  }
+  .badge-ok { background: rgba(47, 212, 127, 0.18); color: var(--success); border: 1px solid rgba(47, 212, 127, 0.4); }
+
+  .mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  /* Display Area (Strict Square Corners) */
+  .screen-display-area {
+    flex: 1;
+    position: relative;
+    background: #000000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    cursor: crosshair;
+    border-radius: 0px !important; /* Perfect square corners */
+  }
+
+  #screen {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    border-radius: 0px !important; /* Perfect square corners */
+  }
+
+  /* Touch Ripple Indicator */
+  .touch-ripple {
+    position: absolute;
+    width: 32px;
+    height: 32px;
+    background: rgba(61, 139, 255, 0.4);
+    border: 2px solid var(--accent);
+    border-radius: 0px !important; /* Square touch indicator */
+    pointer-events: none;
+    transform: translate(-50%, -50%) scale(0.5);
+    animation: sqRipple 0.35s ease-out forwards;
+    z-index: 40;
+  }
+  @keyframes sqRipple {
+    0% { transform: translate(-50%, -50%) scale(0.4); opacity: 1; }
+    100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
+  }
+
+  /* Bottom Controls Bar (Strict Square Corners) */
+  .popup-bottom-bar {
+    background: var(--surface-2);
+    border-top: 2px solid var(--border);
+    border-radius: 0px !important; /* Perfect square corners */
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nav-row {
+    display: flex;
+    gap: 6px;
+    justify-content: space-between;
+  }
+
+  button, .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 6px 14px;
+    background: var(--surface);
+    color: var(--text);
+    font: 600 0.85rem 'Inter', sans-serif;
+    border: 1px solid var(--border);
+    border-radius: 0px !important; /* Perfect square corners */
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  button:hover, .btn:hover {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+
+  .type-row {
+    display: flex;
+    gap: 6px;
+  }
+  .type-row input {
+    flex: 1;
+    min-height: 36px;
+    padding: 6px 10px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 0px !important; /* Perfect square corners */
+    font: 500 0.85rem 'Inter', sans-serif;
+  }
+  .type-row button {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+  }
+  .type-row button:hover {
+    background: var(--accent-hover);
+  }
+</style>
+</head>
+<body>
+
+<div class="popup-frame">
+  <!-- Titlebar -->
+  <div class="popup-titlebar">
+    <div style="display:flex; align-items:center; gap:8px;">
+      <span class="badge badge-ok" id="statusBadge">LIVE</span>
+      <span style="font-weight:700; font-size:0.85rem;" id="deviceLabel">device-01</span>
+    </div>
+    <div>
+      <span class="mono" id="fpsBadge">0 FPS</span>
+    </div>
+  </div>
+
+  <!-- Screen Viewport (Square Corners) -->
+  <div class="screen-display-area" id="screenContainer">
+    <canvas id="screen" width="720" height="1600"></canvas>
+  </div>
+
+  <!-- Bottom Navigation & Typing Bar -->
+  <div class="popup-bottom-bar">
+    <div class="nav-row">
+      <button id="navBack" title="Back (ESC)">◀ Back</button>
+      <button id="navHome" title="Home">○ Home</button>
+      <button id="navRecents" title="Recent Apps">□ Recents</button>
+      <button id="btnPower" title="Power / Screen Wake">⏻ Power</button>
+    </div>
+
+    <div class="type-row">
+      <input id="typeInput" placeholder="Type text to send to phone…" />
+      <button id="sendTextBtn">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const urlParams = new URLSearchParams(window.location.search);
+  const deviceId = urlParams.get("d") || "device-01";
+  document.getElementById("deviceLabel").textContent = deviceId;
+
+  const canvas = document.getElementById("screen");
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  const container = document.getElementById("screenContainer");
+  const fpsBadge = document.getElementById("fpsBadge");
+
+  const relayHost = window.location.hostname || "localhost";
+  const relayPort = window.location.port ? Number(window.location.port) : 8443;
+  const relayHttp = `${window.location.protocol === "https:" ? "https:" : "http:"}//${relayHost}:${relayPort}`;
+  const relayWs = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${relayHost}:${relayPort}`;
+
+  let ws = null;
+  let frameCount = 0;
+  let lastFpsTime = performance.now();
+  let isRendering = false;
+  let pendingBlob = null;
+
+  async function renderFrame() {
+    if (!pendingBlob) return;
+    isRendering = true;
+    const blob = pendingBlob;
+    pendingBlob = null;
+    try {
+      if (window.createImageBitmap) {
+        const bmp = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0);
+        bmp.close();
+      } else {
+        await new Promise((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+            }
+            ctx.drawImage(img, 0, 0);
+            URL.revokeObjectURL(img.src);
+            resolve();
+          };
+          img.src = URL.createObjectURL(blob);
+        });
+      }
+
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 500) {
+        fpsBadge.textContent = `${Math.round((frameCount * 1000) / (now - lastFpsTime))} FPS`;
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+    } catch (_) {
+    } finally {
+      isRendering = false;
+      if (pendingBlob) queueMicrotask(renderFrame);
+    }
+  }
+
+  let popupToken = null;
+  function connect() {
+    const doWsConnect = (token) => {
+      popupToken = token;
+      const wsUrl = `${relayWs}/ws?role=viewer&d=${deviceId}&t=${token}`;
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "blob";
+
+      ws.onopen = () => {
+        fpsBadge.textContent = "Live";
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") return;
+        pendingBlob = ev.data;
+        if (!isRendering) renderFrame();
+      };
+
+      ws.onclose = () => {
+        fpsBadge.textContent = "Offline";
+        setTimeout(() => {
+          if (popupToken) doWsConnect(popupToken);
+          else connect();
+        }, 2000);
+      };
+    };
+
+    if (popupToken) {
+      doWsConnect(popupToken);
+    } else {
+      fetch(`${relayHttp}/api/usb/status?_=${Date.now()}`)
+        .then(r => r.json())
+        .then(usb => {
+          if (usb && usb.connected) {
+            return fetch(`${relayHttp}/api/usb/connect?d=${encodeURIComponent(deviceId)}&_=${Date.now()}`);
+          }
+          return fetch(`${relayHttp}/pair?d=${encodeURIComponent(deviceId)}&h=${encodeURIComponent(relayHost)}&_=${Date.now()}`);
+        })
+        .then(r => r.json())
+        .then(data => doWsConnect(data.token))
+        .catch(() => setTimeout(connect, 3000));
+    }
+  }
+
+  function showRipple(clientX, clientY) {
+    const rect = container.getBoundingClientRect();
+    const ripple = document.createElement("div");
+    ripple.className = "touch-ripple";
+    ripple.style.left = (clientX - rect.left) + "px";
+    ripple.style.top = (clientY - rect.top) + "px";
+    container.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 400);
+  }
+
+  let touchStart = null;
+  container.addEventListener("mousedown", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const u = (e.clientX - rect.left) / rect.width;
+    const v = (e.clientY - rect.top) / rect.height;
+    touchStart = { u, v, time: performance.now(), clientX: e.clientX, clientY: e.clientY };
+    showRipple(e.clientX, e.clientY);
+  });
+
+  container.addEventListener("mouseup", (e) => {
+    if (!touchStart || !ws || ws.readyState !== 1) return;
+    const rect = canvas.getBoundingClientRect();
+    const u2 = (e.clientX - rect.left) / rect.width;
+    const v2 = (e.clientY - rect.top) / rect.height;
+    const duration = performance.now() - touchStart.time;
+    const dx = Math.abs(e.clientX - touchStart.clientX);
+    const dy = Math.abs(e.clientY - touchStart.clientY);
+
+    if (dx < 12 && dy < 12 && duration < 350) {
+      ws.send(JSON.stringify({ type: "tap", x: touchStart.u, y: touchStart.v }));
+    } else {
+      ws.send(JSON.stringify({
+        type: "swipe",
+        x1: touchStart.u,
+        y1: touchStart.v,
+        x2: u2,
+        y2: v2,
+        duration: Math.max(100, Math.min(800, duration))
+      }));
+    }
+    touchStart = null;
+  });
+
+  function sendKey(key) {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "key", key }));
+  }
+
+  document.getElementById("navBack").addEventListener("click", () => sendKey("BACK"));
+  document.getElementById("navHome").addEventListener("click", () => sendKey("HOME"));
+  document.getElementById("navRecents").addEventListener("click", () => sendKey("RECENTS"));
+  document.getElementById("btnPower").addEventListener("click", () => sendKey("POWER"));
+
+  function sendText() {
+    const input = document.getElementById("typeInput");
+    if (!input || !input.value || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: "text", text: input.value }));
+    input.value = "";
+  }
+  document.getElementById("sendTextBtn").addEventListener("click", sendText);
+  document.getElementById("typeInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendText();
+    }
+  });
+
+  connect();
+</script>
+</body>
+</html>

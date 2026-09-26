@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity() {
 
         startBtn.setOnClickListener {
             requestNotificationPermissionIfNeeded()
-            startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_CAPTURE)
+            startActivityForResult(getCaptureIntent(), REQ_CAPTURE)
         }
 
         stopBtn.setOnClickListener {
@@ -51,25 +51,57 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Stopped."
         }
 
-        // If we arrived via QR scan results
-        intent.getStringExtra(QrScannerActivity.EXTRA_URL)?.let { url ->
-            applyPayload(url)
+        val createdByBtn = findViewById<TextView>(R.id.createdByBtn)
+        createdByBtn.setOnClickListener {
+            val linkedInIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.linkedin.com/in/abhishek14677/")
+            )
+            startActivity(linkedInIntent)
+        }
+
+        // If we arrived via QR scan results or intent
+        val incomingUrl = intent.getStringExtra(QrScannerActivity.EXTRA_URL) ?: intent.getStringExtra("url")
+        incomingUrl?.let { applyPayload(it) }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val incomingUrl = intent?.getStringExtra(QrScannerActivity.EXTRA_URL) ?: intent?.getStringExtra("url")
+        incomingUrl?.let { applyPayload(it) }
+    }
+
+    private fun getCaptureIntent(): Intent {
+        return if (Build.VERSION.SDK_INT >= 34) {
+            val config = android.media.projection.MediaProjectionConfig.createConfigForUserChoice()
+            projectionManager.createScreenCaptureIntent(config)
+        } else {
+            projectionManager.createScreenCaptureIntent()
         }
     }
 
     private fun applyPayload(url: String) {
-        // expected: rsx://<host>?t=<token>&d=<deviceId>  or  wss://...
-        val uri = Uri.parse(
-            if (url.startsWith("rsx://")) url.replaceFirst("rsx://", "https://") else url
-        )
-        val scheme = if (uri.host?.startsWith("rsx") == true || url.startsWith("rsx://")) "wss" else uri.scheme
-        val wsUrl = "wss://${uri.authority}/ws"
+        // expected: rsx://<host>?t=<token>&d=<deviceId>  or  ws://... / wss://...
+        val normalized = when {
+            url.startsWith("rsx://") -> url.replaceFirst("rsx://", "http://")
+            url.startsWith("ws://") -> url.replaceFirst("ws://", "http://")
+            url.startsWith("wss://") -> url.replaceFirst("wss://", "https://")
+            else -> url
+        }
+        val uri = Uri.parse(normalized)
+        val scheme = if (url.startsWith("wss://") || url.startsWith("https://")) "wss" else "ws"
+        val wsUrl = "$scheme://${uri.authority}/ws"
         val token = uri.getQueryParameter("t") ?: ""
         val deviceId = uri.getQueryParameter("d") ?: "device-01"
 
         relayUrlInput.setText("$wsUrl?role=device&d=$deviceId&t=$token")
         tokenInput.setText(token)
-        statusText.text = "QR loaded. Tap START to begin streaming."
+        statusText.text = "Connecting…"
+
+        // Automated Instant Connection Flow: trigger capture consent dialog with user choice
+        requestNotificationPermissionIfNeeded()
+        startActivityForResult(getCaptureIntent(), REQ_CAPTURE)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -87,6 +119,7 @@ class MainActivity : AppCompatActivity() {
             }
             ContextCompat.startForegroundService(this, svc)
             statusText.text = "Streaming…"
+            moveTaskToBack(true)
         }
     }
 

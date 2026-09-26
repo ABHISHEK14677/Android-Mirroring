@@ -1,13 +1,12 @@
 package com.example.screensharing
 
-import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import com.journeyapps.barcodescanner.CaptureActivity
+import androidx.appcompat.app.AppCompatActivity
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
-class QrScannerActivity : Activity() {
+class QrScannerActivity : AppCompatActivity() {
 
     private val launcher = registerForActivityResult(ScanContract()) { result ->
         if (result.contents != null) {
@@ -29,6 +28,7 @@ class QrScannerActivity : Activity() {
             setPrompt("Scan the pairing QR from the dashboard")
             setBeepEnabled(true)
             setOrientationLocked(true)
+            setCaptureActivity(PortraitCaptureActivity::class.java)
             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
         }
         launcher.launch(opts)

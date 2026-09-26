@@ -24,6 +24,14 @@
             android:hint="ws url (auto-filled by QR)"
             android:inputType="textUri" />
 
+        <EditText
+            android:id="@+id/tokenInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="pairing token (auto-filled by QR)"
+            android:inputType="text" />
+
         <Button
             android:id="@+id/scanQrBtn"
             android:layout_width="match_parent"
@@ -44,5 +52,21 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="Stop" />
+
+        <TextView
+            android:id="@+id/createdByBtn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="36dp"
+            android:layout_marginBottom="16dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:padding="12dp"
+            android:text="Created by : ( ABHISHEK M )"
+            android:textColor="#0A66C2"
+            android:textSize="15sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </ScrollView>
