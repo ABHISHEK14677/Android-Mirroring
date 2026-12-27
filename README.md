@@ -117,6 +117,13 @@ remote-screen-qr/
 
 ## Cross-Platform Terminal CLI & Downloadable Packages
 
+**Zero configuration required** — no `.env` file creation or editing needed. On first run, **Android Mirroring** automatically:
+- Installs missing server dependencies if `node_modules` is absent.
+- Generates and persists a secure JWT secret in `~/.android-mirroring/jwt.secret`.
+- Detects your primary local network (LAN/Wi-Fi) IPv4 address.
+- Binds to `0.0.0.0:8000` (and automatically tries the next free port if `8000` is busy).
+- Opens the dashboard automatically in your browser (pass `--no-open` to disable).
+
 Run **Android Mirroring** directly from your terminal on **Windows**, **Linux**, or **macOS**:
 
 ### Install CLI Globally

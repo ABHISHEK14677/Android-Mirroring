@@ -23,6 +23,8 @@ function parseCliArgs(argv) {
       opts.port = argv[++i];
     } else if (arg.startsWith("--port=")) {
       opts.port = arg.slice("--port=".length);
+    } else if (arg === "--no-open") {
+      opts.noOpen = true;
     } else if (arg === "--help" || arg === "-h") {
       opts.help = true;
     } else if (arg === "--version" || arg === "-v") {
@@ -42,6 +44,7 @@ Usage:
 Options:
   -H, --host <addr>   Host interface to bind (default: 0.0.0.0, env: HOST)
   -p, --port <num>    Port to listen on (default: 8000, env: PORT)
+  --no-open           Do not automatically open the dashboard in a browser
   -h, --help          Show this help message
   -v, --version       Show version number
 `);
@@ -55,7 +58,8 @@ if (cliArgs.version) {
 
 const HOST = cliArgs.host || process.env.HOST || "0.0.0.0";
 const rawPort = Number(cliArgs.port || process.env.PORT || 8000);
-const PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 8000;
+let PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 8000;
+const AUTO_OPEN = !cliArgs.noOpen && process.env.NO_OPEN !== "1";
 const TTL = sanitizeTtl(process.env.TOKEN_TTL_SECONDS || 120);
 const STARTED_AT = Date.now();
 const SERIAL_RE = /^[a-zA-Z0-9._:\-]+$/;
@@ -484,14 +488,59 @@ function shutdown(signal) {
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
+const { spawn } = require("child_process");
+
+function openBrowser(url) {
+  try {
+    let cmd;
+    let args;
+    if (process.platform === "win32") {
+      cmd = "cmd";
+      args = ["/c", "start", "", url];
+    } else if (process.platform === "darwin") {
+      cmd = "open";
+      args = [url];
+    } else {
+      cmd = "xdg-open";
+      args = [url];
+    }
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+  } catch (_) {}
+}
+
 const detectedLanIp = getLocalLanIp();
-server.listen(PORT, HOST, () => {
-  const localUrl = `http://127.0.0.1:${PORT}`;
-  const networkUrl = `http://${detectedLanIp}:${PORT}`;
-  console.log("Android Mirroring relay server started");
-  console.log(`  Binding:      ${HOST}:${PORT}`);
-  console.log(`  Local URL:    ${localUrl}`);
-  console.log(`  Network URL:  ${networkUrl}`);
-  console.log(`  Pairing API:  ${networkUrl}/pair?d=device-01`);
-  console.log(`  Health API:   ${localUrl}/health`);
+let portAttempts = 0;
+const MAX_PORT_ATTEMPTS = 10;
+
+function startListening(port) {
+  PORT = port;
+  server.listen(PORT, HOST, () => {
+    const localUrl = `http://127.0.0.1:${PORT}`;
+    const networkUrl = `http://${detectedLanIp}:${PORT}`;
+    console.log("Android Mirroring relay server started (zero-config mode)");
+    console.log(`  Binding:      ${HOST}:${PORT}`);
+    console.log(`  Local URL:    ${localUrl}`);
+    console.log(`  Network URL:  ${networkUrl}`);
+    console.log(`  Pairing API:  ${networkUrl}/pair?d=device-01`);
+    console.log(`  Health API:   ${localUrl}/health`);
+    if (AUTO_OPEN) {
+      openBrowser(localUrl);
+    }
+  });
+}
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE" && portAttempts < MAX_PORT_ATTEMPTS) {
+    portAttempts++;
+    const nextPort = PORT + 1;
+    console.warn(`[server] Port ${PORT} is already in use; automatically switching to ${nextPort}...`);
+    startListening(nextPort);
+  } else {
+    console.error("[server] Failed to start:", err.message);
+    process.exit(1);
+  }
 });
+
+startListening(PORT);

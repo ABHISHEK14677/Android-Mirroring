@@ -1,12 +1,33 @@
 const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const jwt = require("jsonwebtoken");
 
-let SECRET = process.env.JWT_SECRET;
-if (!SECRET || SECRET.trim() === "" || SECRET === "change_me_generate_with_openssl_rand_hex_32") {
-  SECRET = crypto.randomBytes(32).toString("hex");
-  console.warn("[auth] JWT_SECRET not set or using placeholder; generated ephemeral session secret. Set JWT_SECRET in .env for persistent sessions.");
+function resolveJwtSecret() {
+  const envSecret = process.env.JWT_SECRET;
+  if (envSecret && envSecret.trim() !== "" && envSecret !== "change_me_generate_with_openssl_rand_hex_32") {
+    return envSecret.trim();
+  }
+
+  // Zero-config: auto-persist a generated secret in the user's home directory
+  try {
+    const configDir = path.join(os.homedir(), ".android-mirroring");
+    const secretFile = path.join(configDir, "jwt.secret");
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, "utf-8").trim();
+      if (saved.length >= 32) return saved;
+    }
+    fs.mkdirSync(configDir, { recursive: true });
+    const generated = crypto.randomBytes(32).toString("hex");
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString("hex");
+  }
 }
 
+const SECRET = resolveJwtSecret();
 const DEVICE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
 function isValidDeviceId(deviceId) {
