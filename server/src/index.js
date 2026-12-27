@@ -9,6 +9,7 @@ const { WebSocketServer } = require("ws");
 const QRCode = require("qrcode");
 const { mintPairingToken, verifyToken, isValidDeviceId, sanitizeTtl } = require("./auth");
 const pairing = require("./pairing");
+const sessionStore = require("./sessions");
 const controller = require("./control");
 
 function parseCliArgs(argv) {
@@ -96,42 +97,68 @@ function getAdbDevices() {
     const out = execFileSync("adb", ["devices", "-l"], { encoding: "utf-8", timeout: 2500 });
     const lines = out.split("\n")
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith("List of") && /\bdevice\b/.test(l) && !/\boffline\b|\bunauthorized\b/.test(l));
+      .filter(l => l && !l.startsWith("List of"));
     return lines.map(line => {
       const parts = line.split(/\s+/);
       const serial = parts[0];
-      const isUsb = !serial.includes(":5555");
+      const rawState = parts[1] || "unknown";
+      const state = rawState === "device" ? "authorized"
+        : rawState === "unauthorized" ? "unauthorized"
+        : "offline";
+      const isUsb = !serial.includes(":5555") && !/^(\d{1,3}\.){3}\d{1,3}:\d+$/.test(serial);
       const modelMatch = line.match(/model:(\S+)/);
       return {
         serial,
+        state,
+        authorized: state === "authorized",
         isUsb,
-        model: modelMatch ? modelMatch[1] : "Android",
-        raw: line,
+        model: modelMatch ? modelMatch[1].replace(/_/g, " ") : "Android Device",
       };
     });
-  } catch (_) {
+  } catch (err) {
     return [];
   }
 }
 
-function triggerUsbStream(deviceId) {
+function triggerUsbStream(deviceId, preferredSerial = null) {
   if (!isValidDeviceId(deviceId)) {
     throw new Error("Invalid deviceId format");
   }
   const devices = getAdbDevices();
-  const usb = devices.find(d => d.isUsb) || devices[0];
-  if (!usb || !SERIAL_RE.test(usb.serial)) {
-    throw new Error("No ADB device found. Ensure USB debugging is enabled on your phone and the USB cable is plugged in.");
+  if (devices.length === 0) {
+    throw new Error("No ADB device detected. Enable USB Debugging and connect a USB cable.");
   }
-  const serial = usb.serial;
+  const authorized = devices.filter(d => d.authorized);
+  if (authorized.length === 0) {
+    const unauth = devices.find(d => d.state === "unauthorized");
+    if (unauth) {
+      throw new Error(`Device ${unauth.serial} is unauthorized. Unlock your phone and tap "Allow USB debugging".`);
+    }
+    throw new Error("Connected ADB device is offline. Unplug and reconnect the USB cable.");
+  }
+  let target = null;
+  if (preferredSerial) {
+    if (!SERIAL_RE.test(preferredSerial)) {
+      throw new Error("Invalid device serial");
+    }
+    target = authorized.find(d => d.serial === preferredSerial);
+    if (!target) {
+      throw new Error(`Selected device ${preferredSerial} is not authorized or connected.`);
+    }
+  } else {
+    target = authorized.find(d => d.isUsb) || authorized[0];
+  }
+
+  const serial = target.serial;
 
   try {
     execFileSync("adb", ["-s", serial, "reverse", `tcp:${PORT}`, `tcp:${PORT}`], { timeout: 3000 });
   } catch (e) {
-    console.warn("[USB reverse warning]", e.message);
+    console.warn(`[USB reverse warning] ${serial}: reverse tunnel failed`);
   }
 
   const token = mintPairingToken(deviceId, TTL);
+  const decoded = verifyToken(token);
   const payload = `rsx://127.0.0.1:${PORT}?t=${token}&d=${encodeURIComponent(deviceId)}`;
 
   execFileSync(
@@ -146,7 +173,26 @@ function triggerUsbStream(deviceId) {
     { timeout: 4000 }
   );
 
-  return { serial, model: usb.model, token, payload, deviceId };
+  const session = sessionStore.createSession({
+    deviceId,
+    transport: "usb",
+    host: `127.0.0.1:${PORT}`,
+    port: PORT,
+    token,
+    jti: decoded?.jti,
+    ttlSeconds: TTL,
+  });
+
+  return {
+    serial,
+    model: target.model,
+    token,
+    payload,
+    deviceId,
+    sessionId: session.sessionId,
+    expiresAt: session.expiresAt,
+    ttl: TTL,
+  };
 }
 
 function isPrivateOrLocalHost(hostname) {
@@ -168,6 +214,37 @@ function resolveWsHost(queryHost, reqHost) {
     return reqHost;
   }
   return `${getLocalLanIp()}:${PORT}`;
+}
+
+function readJsonBody(req, maxBytes = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk.toString("utf-8");
+      if (raw.length > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+async function generateQrDataUrl(payload) {
+  return QRCode.toDataURL(payload, {
+    errorCorrectionLevel: "M",
+    width: 560,
+    margin: 2,
+    color: { dark: "#000000", light: "#ffffff" },
+  });
 }
 
 function sendJson(res, statusCode, data) {
@@ -211,8 +288,8 @@ const server = http.createServer(async (req, res) => {
   } else {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
 
@@ -246,6 +323,7 @@ const server = http.createServer(async (req, res) => {
       lanIp,
       port: PORT,
       ttl: TTL,
+      transports: ["wifi", "usb"],
       localUrl: `http://127.0.0.1:${PORT}`,
       networkUrl: `http://${lanIp}:${PORT}`,
       wsHost: `${lanIp}:${PORT}`,
@@ -253,6 +331,128 @@ const server = http.createServer(async (req, res) => {
       uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
       sessions: pairing.getSessionStats(),
     });
+  }
+
+  // GET /api/devices -> enumerate ADB devices with auth state & active streaming sessions
+  if (pathname === "/api/devices" && req.method === "GET") {
+    const adbDevices = getAdbDevices();
+    const activeSessions = pairing.getSessionStats();
+    return sendJson(res, 200, {
+      devices: adbDevices,
+      sessions: activeSessions,
+      adbAvailable: true,
+    });
+  }
+
+  // GET /api/devices/:deviceId/status -> live device connection & capability status
+  const deviceStatusMatch = pathname.match(/^\/api\/devices\/([^/]+)\/status$/);
+  if (deviceStatusMatch && req.method === "GET") {
+    const deviceId = decodeURIComponent(deviceStatusMatch[1]);
+    if (!isValidDeviceId(deviceId)) {
+      return sendJson(res, 400, { error: "Invalid deviceId" });
+    }
+    const stat = pairing.getSessionStats().find(s => s.deviceId === deviceId);
+    return sendJson(res, 200, {
+      deviceId,
+      deviceConnected: Boolean(stat?.deviceConnected),
+      viewerCount: stat?.viewerCount || 0,
+      capabilities: {
+        touch: true,
+        swipe: true,
+        scroll: true,
+        keys: true,
+        text: true,
+        notifications: true,
+        screenshot: true,
+        qualityPresets: [30, 50, 75, 90],
+      },
+    });
+  }
+
+  // POST /api/pairing/session -> create managed pairing session with revocable JTI
+  if (pathname === "/api/pairing/session" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const rawId = body.deviceId || `device-${crypto.randomBytes(3).toString("hex")}`;
+      if (!isValidDeviceId(rawId)) {
+        return sendJson(res, 400, { error: "Invalid deviceId. Use 1-64 alphanumeric, ., _, or - characters." });
+      }
+      const transport = body.transport === "usb" ? "usb" : "wifi";
+      const wsHost = transport === "usb"
+        ? `127.0.0.1:${PORT}`
+        : resolveWsHost(body.host, req.headers.host);
+      const token = mintPairingToken(rawId, TTL);
+      const decoded = verifyToken(token);
+      const payload = `rsx://${wsHost}?t=${token}&d=${encodeURIComponent(rawId)}`;
+      const qrDataUrl = await generateQrDataUrl(payload);
+      const session = sessionStore.createSession({
+        deviceId: rawId,
+        transport,
+        host: wsHost,
+        port: PORT,
+        token,
+        jti: decoded?.jti,
+        ttlSeconds: TTL,
+      });
+      return sendJson(res, 201, sessionStore.serializeSession(session, {
+        includeToken: true,
+        payload,
+        qrDataUrl,
+      }));
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || "Failed to create pairing session" });
+    }
+  }
+
+  // GET / DELETE /api/pairing/session/:sessionId
+  const sessionMatch = pathname.match(/^\/api\/pairing\/session\/([^/]+)$/);
+  if (sessionMatch) {
+    const sid = decodeURIComponent(sessionMatch[1]);
+    if (req.method === "GET") {
+      const s = sessionStore.getSession(sid);
+      if (!s) return sendJson(res, 404, { error: "Pairing session not found" });
+      return sendJson(res, 200, sessionStore.serializeSession(s));
+    }
+    if (req.method === "DELETE") {
+      const s = sessionStore.cancelSession(sid);
+      if (!s) return sendJson(res, 404, { error: "Pairing session not found" });
+      return sendJson(res, 200, sessionStore.serializeSession(s));
+    }
+  }
+
+  // POST /api/pairing/session/:sessionId/refresh -> revoke previous token & mint new one
+  const refreshMatch = pathname.match(/^\/api\/pairing\/session\/([^/]+)\/refresh$/);
+  if (refreshMatch && req.method === "POST") {
+    try {
+      const sid = decodeURIComponent(refreshMatch[1]);
+      const existing = sessionStore.getSession(sid);
+      if (!existing) return sendJson(res, 404, { error: "Pairing session not found" });
+      const body = await readJsonBody(req);
+      const transport = body.transport === "usb" || body.transport === "wifi"
+        ? body.transport
+        : existing.transport;
+      const wsHost = transport === "usb"
+        ? `127.0.0.1:${PORT}`
+        : resolveWsHost(body.host || existing.host, req.headers.host);
+      const token = mintPairingToken(existing.deviceId, TTL);
+      const decoded = verifyToken(token);
+      const payload = `rsx://${wsHost}?t=${token}&d=${encodeURIComponent(existing.deviceId)}`;
+      const qrDataUrl = await generateQrDataUrl(payload);
+      const updated = sessionStore.refreshSession(sid, {
+        token,
+        jti: decoded?.jti,
+        ttlSeconds: TTL,
+        host: wsHost,
+        transport,
+      });
+      return sendJson(res, 200, sessionStore.serializeSession(updated, {
+        includeToken: true,
+        payload,
+        qrDataUrl,
+      }));
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message || "Failed to refresh pairing session" });
+    }
   }
 
   // GET /api/sessions -> active session summary (no tokens leaked)
@@ -264,10 +464,11 @@ const server = http.createServer(async (req, res) => {
   if (pathname === "/api/usb/status") {
     try {
       const devices = getAdbDevices();
-      const usb = devices.find(d => d.isUsb) || (devices.length > 0 ? devices[0] : null);
+      const authorized = devices.filter(d => d.authorized);
+      const usb = authorized.find(d => d.isUsb) || authorized[0] || null;
       return sendJson(res, 200, {
         connected: Boolean(usb),
-        device: usb || null,
+        device: usb,
         devices,
       });
     } catch (err) {
@@ -275,18 +476,19 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // GET or POST /api/usb/connect?d=device-01 -> Auto-connect via USB without scanning
+  // GET or POST /api/usb/connect?d=device-01&serial=... -> Auto-connect via USB without scanning
   if (pathname === "/api/usb/connect") {
     try {
       const rawId = parsed.searchParams.get("d");
+      const serial = parsed.searchParams.get("serial") || null;
       const deviceId = rawId || `device-${crypto.randomBytes(3).toString("hex")}`;
       if (!isValidDeviceId(deviceId)) {
         return sendJson(res, 400, { success: false, error: "Invalid deviceId" });
       }
-      const result = triggerUsbStream(deviceId);
+      const result = triggerUsbStream(deviceId, serial);
       return sendJson(res, 200, { success: true, ...result });
     } catch (err) {
-      console.warn("[USB Auto-Connect error]", err.message);
+      console.warn("[USB Auto-Connect warning]", err.message.split("\n")[0]);
       return sendJson(res, 400, { success: false, error: err.message });
     }
   }
@@ -389,8 +591,8 @@ wss.on("connection", (ws, req) => {
   const token = url.searchParams.get("t");
 
   const decoded = token ? verifyToken(token) : null;
-  if (!isValidDeviceId(deviceId) || !token || !decoded || decoded.d !== deviceId) {
-    ws.close(4001, "invalid or expired token");
+  if (!isValidDeviceId(deviceId) || !token || !decoded || decoded.d !== deviceId || sessionStore.isTokenRevoked(decoded.jti)) {
+    ws.close(4001, "invalid, revoked, or expired token");
     return;
   }
 
@@ -399,6 +601,7 @@ wss.on("connection", (ws, req) => {
       ws.close(4002, "device slot already taken");
       return;
     }
+    sessionStore.markDeviceStateByDeviceId(deviceId, "CONNECTED");
     console.log(`[+] device connected: ${deviceId}`);
     pairing.forwardToViewers(deviceId, { type: "device-connected", deviceId, timestamp: Date.now() });
   } else if (role === "viewer") {
@@ -473,6 +676,7 @@ wss.on("connection", (ws, req) => {
     pairing.removeSocket(deviceId, ws);
     console.log(`[-] ${role} disconnected: ${deviceId}`);
     if (role === "device") {
+      sessionStore.markDeviceStateByDeviceId(deviceId, "DISCONNECTED");
       pairing.forwardToViewers(deviceId, { type: "device-disconnected", deviceId, timestamp: Date.now() });
     }
   });

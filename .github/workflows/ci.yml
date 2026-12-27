@@ -15,8 +15,8 @@ jobs:
         with: { node-version: 20 }
       - run: npm install
       - run: npm audit --audit-level=high || true
-      - run: node --check src/auth.js && node --check src/pairing.js && node --check src/control.js && node --check src/index.js
-      - run: node -e "const a = require('./src/auth.js'); const p = require('./src/pairing.js'); const c = require('./src/control.js'); const tok = a.mintPairingToken('ci-device', 60); if (!a.verifyToken(tok)) process.exit(1); if (a.isValidDeviceId('bad/id')) process.exit(1); c.destroy(); console.log('server modules OK, sessions:', p.getSessionStats().length);"
+      - run: node --check src/auth.js && node --check src/pairing.js && node --check src/sessions.js && node --check src/control.js && node --check src/index.js
+      - run: npm test
 
   android:
     runs-on: ubuntu-latest

@@ -1,416 +1,570 @@
 /**
- * Android Mirroring — Ultra-Low Latency Display & WebRTC Engine
- * Executive Theme (Inter / JetBrains Mono) with Separate Pop-Up Screen (Perfect Square Corners)
+ * Android Mirroring — Pairing Overlay & Live Mirroring Dashboard Engine
+ * State Machine: IDLE -> PAIRING -> CONNECTING -> CONNECTED -> RECONNECTING -> DISCONNECTED
+ * Recoverable/Terminal: EXPIRED, ERROR, CANCELLED
  */
-
 (function () {
   "use strict";
 
   // ---------- DOM Elements ----------
-  const displayWrapper = document.getElementById("displayWrapper");
-  const remoteVideo = document.getElementById("remoteVideo");
-  const screenCanvas = document.getElementById("screenCanvas");
-  const qrOverlay = document.getElementById("qrOverlay");
-  const qrContainer = document.getElementById("qrContainer");
-  const pulseDot = document.getElementById("pulseDot");
-  const qrBadgeText = document.getElementById("qrBadgeText");
-  const deviceTag = document.getElementById("deviceTag");
-  const ttlCountdown = document.getElementById("ttlCountdown");
+  const el = (id) => document.getElementById(id);
+  const qrOverlay = el("qrOverlay");
+  const qrContainer = el("qrContainer");
+  const pairingStatusBadge = el("pairingStatusBadge");
+  const qrBadgeText = el("qrBadgeText");
+  const ttlCountdown = el("ttlCountdown");
+  const pairingWarning = el("pairingWarning");
+  const wifiSection = el("wifiSection");
+  const pairUriPreview = el("pairUriPreview");
+  const btnCopyPairUrl = el("btnCopyPairUrl");
+  const btnHostLan = el("btnHostLan");
+  const btnHostUsb = el("btnHostUsb");
+  const usbAutoCard = el("usbAutoCard");
+  const usbDeviceTitle = el("usbDeviceTitle");
+  const usbDeviceSubtitle = el("usbDeviceSubtitle");
+  const usbDeviceSelect = el("usbDeviceSelect");
+  const btnUsbRescan = el("btnUsbRescan");
+  const btnUsbConnectNow = el("btnUsbConnectNow");
+  const deviceIdInput = el("deviceIdInput");
+  const btnRefreshQr = el("btnRefreshQr");
+  const btnCancelPairing = el("btnCancelPairing");
+  const btnHelpPairing = el("btnHelpPairing");
+  const btnReturnToMirror = el("btnReturnToMirror");
+  const deviceTag = el("deviceTag");
+  const hostTag = el("hostTag");
+  const portTag = el("portTag");
+  const transportTag = el("transportTag");
+  const serverTag = el("serverTag");
+  const expiryTag = el("expiryTag");
 
-  const separateScreenWrapper = document.getElementById("separateScreenWrapper");
-  const screenTitleLabel = document.getElementById("screenTitleLabel");
-  const hudStatusDot = document.getElementById("hudStatusDot");
-  const hudStatusText = document.getElementById("hudStatusText");
-  const fpsMetric = document.getElementById("fpsMetric");
-  const resMetric = document.getElementById("resMetric");
-  const latencyMetric = document.getElementById("latencyMetric");
-  const protocolBadge = document.getElementById("protocolBadge");
+  const separateScreenWrapper = el("separateScreenWrapper");
+  const hudStatusBadge = el("hudStatusBadge");
+  const hudStatusText = el("hudStatusText");
+  const screenTitleLabel = el("screenTitleLabel");
+  const fpsMetric = el("fpsMetric");
+  const resMetric = el("resMetric");
+  const latencyMetric = el("latencyMetric");
+  const protocolBadge = el("protocolBadge");
+  const btnPopoutWindow = el("btnPopoutWindow");
+  const fitModeBtn = el("fitModeBtn");
+  const fullscreenBtn = el("fullscreenBtn");
+  const btnShortcuts = el("btnShortcuts");
+  const toggleQrBtn = el("toggleQrBtn");
+  const btnDisconnectScreen = el("btnDisconnectScreen");
+  const displayWrapper = el("displayWrapper");
+  const remoteVideo = el("remoteVideo");
+  const screenCanvas = el("screenCanvas");
+  const viewportOverlay = el("viewportOverlay");
+  const viewportOverlayTitle = el("viewportOverlayTitle");
+  const viewportOverlayDetail = el("viewportOverlayDetail");
 
-  const btnPopoutWindow = document.getElementById("btnPopoutWindow");
-  const toggleQrBtn = document.getElementById("toggleQrBtn");
-  const fitModeBtn = document.getElementById("fitModeBtn");
-  const fullscreenBtn = document.getElementById("fullscreenBtn");
-  const btnDisconnectScreen = document.getElementById("btnDisconnectScreen");
-  const toastMessage = document.getElementById("toastMessage");
+  const navBackBtn = el("navBackBtn");
+  const navHomeBtn = el("navHomeBtn");
+  const navRecentsBtn = el("navRecentsBtn");
+  const navPowerBtn = el("navPowerBtn");
+  const navNotifBtn = el("navNotifBtn");
+  const btnScreenshot = el("btnScreenshot");
+  const qualitySelect = el("qualitySelect");
+  const quickTypeInput = el("quickTypeInput");
+  const quickSendBtn = el("quickSendBtn");
 
-  const navBackBtn = document.getElementById("navBackBtn");
-  const navHomeBtn = document.getElementById("navHomeBtn");
-  const navRecentsBtn = document.getElementById("navRecentsBtn");
-  const navPowerBtn = document.getElementById("navPowerBtn");
-  const navNotifBtn = document.getElementById("navNotifBtn");
-  const btnScreenshot = document.getElementById("btnScreenshot");
-  const qualitySelect = document.getElementById("qualitySelect");
+  const shortcutsModal = el("shortcutsModal");
+  const closeShortcutsBtn = el("closeShortcutsBtn");
+  const toastMessage = el("toastMessage");
 
-  const deviceIdInput = document.getElementById("deviceIdInput");
-  const btnRefreshQr = document.getElementById("btnRefreshQr");
-  const btnCopyPairUrl = document.getElementById("btnCopyPairUrl");
-  const hostTag = document.getElementById("hostTag");
-
-  const quickTypeInput = document.getElementById("quickTypeInput");
-  const quickSendBtn = document.getElementById("quickSendBtn");
-
-  const btnHostLan = document.getElementById("btnHostLan");
-  const btnHostUsb = document.getElementById("btnHostUsb");
-  const usbAutoCard = document.getElementById("usbAutoCard");
-  const usbDeviceTitle = document.getElementById("usbDeviceTitle");
-  const usbDeviceSubtitle = document.getElementById("usbDeviceSubtitle");
-  const btnUsbConnectNow = document.getElementById("btnUsbConnectNow");
-  const qrHelpTitle = document.getElementById("qrHelpTitle");
-  const qrHelpSubtitle = document.getElementById("qrHelpSubtitle");
-
-  // ---------- Environment & Parameters ----------
+  // ---------- Environment ----------
   const urlParams = new URLSearchParams(window.location.search);
-  let deviceId = (urlParams.get("d") || "device-01").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64) || "device-01";
-  if (deviceTag) deviceTag.textContent = deviceId;
-  if (deviceIdInput) deviceIdInput.value = deviceId;
-  if (screenTitleLabel) screenTitleLabel.textContent = deviceId;
-
   const relayHost = window.location.hostname || "localhost";
   const relayPort = window.location.port ? Number(window.location.port) : 8000;
   const isHttps = window.location.protocol === "https:";
   const relayHttp = `${isHttps ? "https:" : "http:"}//${relayHost}:${relayPort}`;
   const relayWs = `${isHttps ? "wss:" : "ws:"}//${relayHost}:${relayPort}`;
 
-  let detectedLanHost = (relayHost && relayHost !== "localhost" && relayHost !== "127.0.0.1") ? relayHost : null;
-  let selectedHost = detectedLanHost || "";
-  let lastPairingPayload = "";
+  let deviceId = sanitizeDeviceId(urlParams.get("d") || "device-01") || "device-01";
+  let detectedLanIp = null;
+  let serverPort = relayPort;
+  let selectedTransport = "wifi"; // 'wifi' | 'usb'
+  let appState = "IDLE";          // IDLE | PAIRING | CONNECTING | CONNECTED | RECONNECTING | DISCONNECTED | EXPIRED | ERROR | CANCELLED
+  let activeSessionId = null;
+  let activeToken = null;
+  let activePayload = "";
+  let sessionExpiresAt = 0;
+  let isStreamActive = false;
+  let activeMode = "canvas";
+  let isCoverFit = false;
   let notifExpanded = false;
+  let pairingInFlight = false;
+  let manualDisconnect = false;
 
-  // ---------- Canvas Setup (desynchronized: front-buffer low-latency) ----------
-  const ctx = screenCanvas.getContext("2d", {
-    alpha: false,
-    desynchronized: true, // Bypass compositor queues for immediate display
-  });
-  if (ctx) {
-    ctx.imageSmoothingEnabled = false;
-  }
-
-  // ---------- State Variables ----------
+  // Timers & handles
   let ws = null;
   let peerConnection = null;
   let dataChannel = null;
-  let isStreamActive = false;
-  let activeMode = "canvas"; // 'canvas' or 'webrtc'
-  let pairingTtlTimer = null;
-  let ttlSecondsLeft = 120;
-  let isCoverFit = false;
+  let ttlTimer = null;
+  let pingTimer = null;
+  let reconnectTimer = null;
+  let usbPollTimer = null;
+  let toastTimer = null;
+  let reconnectAttempts = 0;
 
-  // Telemetry & Metrics
+  // Telemetry
   let frameCount = 0;
   let lastFpsTimestamp = performance.now();
-  let estimatedFps = 0;
-  let contentWidth = 1080;
-  let contentHeight = 2400;
+  let contentWidth = 0;
+  let contentHeight = 0;
+  let lastRttMs = null;
 
-  // ---------- Toast Notification ----------
-  let toastTimer = null;
-  function showToast(text, duration = 3000) {
+  const ctx = screenCanvas.getContext("2d", { alpha: false, desynchronized: true });
+  if (ctx) ctx.imageSmoothingEnabled = false;
+
+  // ---------- Helpers ----------
+  function sanitizeDeviceId(raw) {
+    return String(raw || "").trim().replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64);
+  }
+
+  function showToast(text, duration = 2600) {
     if (!toastMessage) return;
     toastMessage.textContent = text;
     toastMessage.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastMessage.classList.remove("show");
-    }, duration);
+    toastTimer = setTimeout(() => toastMessage.classList.remove("show"), duration);
   }
 
-  // Toggle QR Overlay manual override
-  function toggleQrOverlay() {
-    if (qrOverlay.classList.contains("hidden")) {
-      qrOverlay.classList.remove("hidden");
-    } else {
-      qrOverlay.classList.add("hidden");
-    }
-  }
-  toggleQrBtn?.addEventListener("click", toggleQrOverlay);
-
-  // Fullscreen toggle
-  function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
-    }
-  }
-  fullscreenBtn?.addEventListener("click", toggleFullscreen);
-
-  // Fit mode toggle (Contain vs Cover)
-  fitModeBtn?.addEventListener("click", () => {
-    isCoverFit = !isCoverFit;
-    screenCanvas.classList.toggle("fit-cover", isCoverFit);
-    remoteVideo.classList.toggle("fit-cover", isCoverFit);
-    fitModeBtn.textContent = isCoverFit ? "⤢ Fill" : "⤢ Fit";
-    showToast(isCoverFit ? "Display Mode: Fill Screen (Cover)" : "Display Mode: Fit Screen (Contain)", 1800);
-  });
-
-  // Pop-out Window
-  btnPopoutWindow?.addEventListener("click", () => {
-    const popupUrl = `popup.html?d=${encodeURIComponent(deviceId)}`;
-    window.open(popupUrl, "RemoteScreenPopup", "width=460,height=920,resizable=yes,scrollbars=no");
-  });
-
-  // Disconnect button on titlebar
-  btnDisconnectScreen?.addEventListener("click", () => {
-    if (ws) {
-      try { ws.close(); } catch (_) {}
-    }
-    if (peerConnection) {
-      try { peerConnection.close(); } catch (_) {}
-    }
-    markStreamInactive("Stream disconnected by operator");
-    initInstantPairing(selectedHost);
-  });
-
-  // ---------- USB Auto-Connect Engine (No QR Scan Required) ----------
-  let usbPollTimer = null;
-  let isUsbConnecting = false;
-  let manualLanSelected = false;
-
-  async function triggerUsbAutoConnect() {
-    if (isUsbConnecting || isStreamActive) return;
-    isUsbConnecting = true;
-    try {
-      pulseDot.style.background = "var(--warning)";
-      pulseDot.style.boxShadow = "0 0 8px var(--warning)";
-      qrBadgeText.textContent = "USB Auto-Connecting…";
-      if (usbDeviceSubtitle) usbDeviceSubtitle.textContent = "Negotiating USB debugging stream…";
-      showToast("Connecting over USB cable via ADB…", 2000);
-
-      const res = await fetch(`${relayHttp}/api/usb/connect?d=${encodeURIComponent(deviceId)}&_=${Date.now()}`);
-      const data = await res.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to trigger USB stream");
-      }
-
-      showToast(`USB Connected: ${data.model || data.serial}. Launching stream…`, 2500);
-      qrBadgeText.textContent = "USB Stream Starting…";
-      pulseDot.style.background = "var(--success)";
-      pulseDot.style.boxShadow = "0 0 8px var(--success)";
-
-      if (usbDeviceSubtitle) usbDeviceSubtitle.textContent = "Direct USB stream active! No scanning required.";
-      if (qrContainer) qrContainer.style.display = "none";
-      if (qrHelpTitle) qrHelpTitle.textContent = "USB Debugging Connected";
-      if (qrHelpSubtitle) qrHelpSubtitle.textContent = "Zero-latency direct USB pipeline active";
-
-      // Connect viewer socket to receive stream immediately
-      connectRelaySocket(data.token);
-    } catch (err) {
-      console.warn("USB Auto-Connect error:", err);
-      showToast(err.message || "USB connection failed", 3000);
-      if (usbDeviceSubtitle) usbDeviceSubtitle.textContent = "USB connect failed: " + (err.message || "Check cable");
-      pulseDot.style.background = "var(--danger)";
-      pulseDot.style.boxShadow = "0 0 8px var(--danger)";
-      qrBadgeText.textContent = "USB Link Error";
-    } finally {
-      isUsbConnecting = false;
-    }
-  }
-
-  async function checkUsbStatus() {
-    if (isStreamActive || isUsbConnecting || manualLanSelected) return;
-    try {
-      const res = await fetch(`${relayHttp}/api/usb/status?_=${Date.now()}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.connected && data.device) {
-        if (usbAutoCard) {
-          usbAutoCard.style.display = "block";
-          if (usbDeviceTitle) usbDeviceTitle.textContent = `⚡ USB Device: ${data.device.model || data.device.serial}`;
-          if (usbDeviceSubtitle) usbDeviceSubtitle.textContent = "USB Debugging Ready — Connecting automatically without scanning…";
-        }
-        btnHostUsb?.classList.add("active");
-        btnHostLan?.classList.remove("active");
-        selectedHost = "127.0.0.1";
-        // Auto-connect directly without user having to scan QR!
-        triggerUsbAutoConnect();
-      } else {
-        if (usbAutoCard) usbAutoCard.style.display = "none";
-      }
-    } catch (_) {}
-  }
-
-  // Host Selection
-  btnHostLan?.addEventListener("click", () => {
-    manualLanSelected = true;
-    selectedHost = detectedLanHost || "";
-    btnHostLan.classList.add("active");
-    btnHostUsb?.classList.remove("active");
-    if (usbAutoCard) usbAutoCard.style.display = "none";
-    if (qrContainer) qrContainer.style.display = "flex";
-    if (qrHelpTitle) qrHelpTitle.textContent = "Scan with Android Mirroring App";
-    if (qrHelpSubtitle) qrHelpSubtitle.textContent = "Direct stream connects automatically into separate pop-up screen";
-    initInstantPairing(selectedHost);
-  });
-
-  // Refresh QR / Device ID controls
-  function applyDeviceIdAndRefresh() {
-    const raw = (deviceIdInput?.value || "").trim().replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64);
-    if (!raw) {
-      showToast("Enter a valid Device ID (letters, numbers, ., _, -)", 2200);
+  function setWarning(text, isError = false) {
+    if (!pairingWarning) return;
+    if (!text) {
+      pairingWarning.classList.remove("visible", "error");
+      pairingWarning.textContent = "";
       return;
     }
-    deviceId = raw;
-    if (deviceIdInput) deviceIdInput.value = deviceId;
-    if (deviceTag) deviceTag.textContent = deviceId;
-    if (screenTitleLabel) screenTitleLabel.textContent = deviceId;
-    initInstantPairing(selectedHost);
-    showToast(`Pairing QR refreshed for ${deviceId}`, 1600);
+    pairingWarning.textContent = text;
+    pairingWarning.classList.add("visible");
+    pairingWarning.classList.toggle("error", isError);
   }
-  btnRefreshQr?.addEventListener("click", applyDeviceIdAndRefresh);
-  deviceIdInput?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      applyDeviceIdAndRefresh();
-    }
-  });
 
-  btnCopyPairUrl?.addEventListener("click", async () => {
-    if (!lastPairingPayload) {
-      showToast("No pairing link ready yet", 1800);
-      return;
+  function setState(nextState, detailText = "") {
+    appState = nextState;
+    const badgeMap = {
+      IDLE:         ["badge-info", "WAITING"],
+      PAIRING:      ["badge-info", "PAIRING"],
+      CONNECTING:   ["badge-warn", "CONNECTING"],
+      CONNECTED:    ["badge-ok",   "CONNECTED"],
+      RECONNECTING: ["badge-warn", "RECONNECTING"],
+      DISCONNECTED: ["badge-err",  "DISCONNECTED"],
+      EXPIRED:      ["badge-warn", "EXPIRED"],
+      ERROR:        ["badge-err",  "ERROR"],
+      CANCELLED:    ["badge-err",  "CANCELLED"],
+    };
+    const [cls, label] = badgeMap[nextState] || ["badge-info", nextState];
+    pairingStatusBadge.className = `badge ${cls}`;
+    qrBadgeText.textContent = label;
+
+    if (nextState === "CONNECTED") {
+      hudStatusBadge.className = "badge badge-ok";
+      hudStatusText.textContent = "LIVE";
+      viewportOverlay.classList.remove("visible");
+    } else if (nextState === "RECONNECTING") {
+      hudStatusBadge.className = "badge badge-warn";
+      hudStatusText.textContent = "RECONNECTING";
+      viewportOverlayTitle.textContent = "Reconnecting stream…";
+      viewportOverlayDetail.textContent = detailText || "Attempting to restore the connection.";
+      viewportOverlay.classList.add("visible");
+    } else if (nextState === "ERROR" || nextState === "DISCONNECTED") {
+      hudStatusBadge.className = "badge badge-err";
+      hudStatusText.textContent = label;
+      if (isStreamActive) {
+        viewportOverlayTitle.textContent = label;
+        viewportOverlayDetail.textContent = detailText || "Connection lost.";
+        viewportOverlay.classList.add("visible");
+      }
     }
+  }
+
+  function updateFooter() {
+    deviceTag.textContent = deviceId || "—";
+    screenTitleLabel.textContent = deviceId || "—";
+    hostTag.textContent = selectedTransport === "usb" ? "127.0.0.1" : (detectedLanIp || relayHost || "—");
+    portTag.textContent = String(serverPort);
+    transportTag.textContent = selectedTransport === "usb" ? "USB (ADB)" : "Wi-Fi (LAN)";
+    if (sessionExpiresAt > 0) {
+      const d = new Date(sessionExpiresAt);
+      expiryTag.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } else {
+      expiryTag.textContent = "—";
+    }
+  }
+
+  function resetTelemetry() {
+    fpsMetric.textContent = "— FPS";
+    resMetric.textContent = "—";
+    latencyMetric.textContent = "— ms";
+    contentWidth = 0;
+    contentHeight = 0;
+    lastRttMs = null;
+    frameCount = 0;
+    lastFpsTimestamp = performance.now();
+  }
+
+  // ---------- Server Info ----------
+  async function loadServerInfo() {
     try {
-      await navigator.clipboard.writeText(lastPairingPayload);
-      showToast("Pairing link copied to clipboard", 1800);
+      const res = await fetch(`${relayHttp}/api/info?_=${Date.now()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const info = await res.json();
+      if (info.lanIp) detectedLanIp = info.lanIp;
+      if (info.port) serverPort = info.port;
+      serverTag.textContent = "Online";
+      serverTag.style.color = "var(--success)";
+      updateFooter();
+      return info;
     } catch {
-      showToast("Copy failed — select from QR instead", 2200);
+      serverTag.textContent = "Offline";
+      serverTag.style.color = "var(--danger)";
+      updateFooter();
+      return null;
     }
-  });
+  }
 
-  btnHostUsb?.addEventListener("click", () => {
-    manualLanSelected = false;
-    selectedHost = "127.0.0.1";
-    btnHostUsb.classList.add("active");
-    btnHostLan?.classList.remove("active");
-    triggerUsbAutoConnect();
-  });
+  // ---------- Pairing Lifecycle ----------
+  function startTtlCountdown() {
+    clearInterval(ttlTimer);
+    ttlTimer = setInterval(() => {
+      if (appState === "CONNECTED" || appState === "CANCELLED") {
+        ttlCountdown.textContent = appState === "CONNECTED" ? "Active" : "—";
+        return;
+      }
+      const left = Math.max(0, Math.ceil((sessionExpiresAt - Date.now()) / 1000));
+      ttlCountdown.textContent = `${left}s`;
+      if (left === 0 && appState !== "EXPIRED") {
+        clearInterval(ttlTimer);
+        qrContainer.classList.add("expired");
+        setState("EXPIRED");
+        setWarning("Pairing QR code expired. Refresh to generate a new secure token.");
+      }
+    }, 1000);
+  }
 
-  btnUsbConnectNow?.addEventListener("click", () => {
-    manualLanSelected = false;
-    triggerUsbAutoConnect();
-  });
+  async function createOrRefreshPairingSession({ forceNew = false } = {}) {
+    if (pairingInFlight) return;
+    const cleanedId = sanitizeDeviceId(deviceIdInput.value);
+    if (!cleanedId) {
+      setWarning("Enter a valid Device ID (1–64 letters, numbers, ., _, or -).", true);
+      return;
+    }
+    deviceId = cleanedId;
+    deviceIdInput.value = deviceId;
 
-  // ---------- Instant QR Pairing Flow (Wi-Fi Fallback) ----------
-  async function initInstantPairing(targetHost = selectedHost) {
+    pairingInFlight = true;
+    btnRefreshQr.disabled = true;
+    setWarning("");
+    qrContainer.classList.remove("expired");
+    setState("PAIRING");
+
     try {
-      pulseDot.style.background = "var(--warning)";
-      pulseDot.style.boxShadow = "0 0 8px var(--warning)";
-      qrBadgeText.textContent = "Minting Session…";
+      let data;
+      const endpoint = (!forceNew && activeSessionId)
+        ? `${relayHttp}/api/pairing/session/${encodeURIComponent(activeSessionId)}/refresh`
+        : `${relayHttp}/api/pairing/session`;
+      const body = JSON.stringify({
+        deviceId,
+        transport: selectedTransport,
+        host: selectedTransport === "usb" ? "127.0.0.1" : (detectedLanIp || undefined),
+      });
 
-      const hostParam = targetHost ? `&h=${encodeURIComponent(targetHost)}` : "";
-      const res = await fetch(`${relayHttp}/pair?d=${encodeURIComponent(deviceId)}${hostParam}&_=${Date.now()}`);
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || `HTTP ${res.status}`);
+      }
+      data = await res.json();
+
+      activeSessionId = data.sessionId;
+      activeToken = data.token;
+      activePayload = data.payload || "";
+      sessionExpiresAt = data.expiresAt || (Date.now() + (data.ttl || 120) * 1000);
+
+      if (data.host && !data.host.startsWith("127.0.0.1")) {
+        detectedLanIp = data.host.split(":")[0];
+      }
+      if (data.port) serverPort = data.port;
+
+      pairUriPreview.textContent = activePayload || "—";
+      pairUriPreview.title = activePayload;
+
+      if (selectedTransport === "wifi") {
+        if (window.QrGen && typeof window.QrGen.buildQr === "function") {
+          window.QrGen.buildQr(qrContainer, activePayload, data.qrDataUrl);
+        } else if (data.qrDataUrl) {
+          qrContainer.innerHTML = `<img src="${data.qrDataUrl}" alt="Pairing QR code" />`;
+        }
+      }
+
+      ttlCountdown.textContent = `${data.remainingSeconds ?? data.ttl ?? 120}s`;
+      updateFooter();
+      startTtlCountdown();
+
+      if (!isStreamActive) {
+        manualDisconnect = false;
+        connectRelaySocket(activeToken);
+      }
+    } catch (err) {
+      setState("ERROR");
+      setWarning(err.message || "Failed to create pairing session.", true);
+      qrContainer.innerHTML = `<span style="color:#b91c1c; font-size:0.82rem; text-align:center; padding:12px;">Unable to generate QR.<br/>Check server status.</span>`;
+    } finally {
+      pairingInFlight = false;
+      btnRefreshQr.disabled = false;
+    }
+  }
+
+  async function cancelPairingSession() {
+    clearInterval(ttlTimer);
+    clearInterval(usbPollTimer);
+    const sid = activeSessionId;
+    activeSessionId = null;
+    activeToken = null;
+    activePayload = "";
+    sessionExpiresAt = 0;
+    pairUriPreview.textContent = "—";
+    qrContainer.classList.add("expired");
+    if (ws && !isStreamActive) {
+      try { ws.close(1000, "cancelled"); } catch (_) {}
+      ws = null;
+    }
+    if (sid) {
+      await fetch(`${relayHttp}/api/pairing/session/${encodeURIComponent(sid)}`, { method: "DELETE" }).catch(() => {});
+    }
+    setState("CANCELLED");
+    setWarning("Pairing session cancelled. Click Refresh (R) to start a new session.");
+    updateFooter();
+  }
+
+  // ---------- Transport Switching & USB ----------
+  function switchTransport(transport) {
+    if (selectedTransport === transport) return;
+    selectedTransport = transport;
+    setWarning("");
+
+    const isWifi = transport === "wifi";
+    btnHostLan.classList.toggle("active", isWifi);
+    btnHostLan.setAttribute("aria-selected", String(isWifi));
+    btnHostUsb.classList.toggle("active", !isWifi);
+    btnHostUsb.setAttribute("aria-selected", String(!isWifi));
+
+    wifiSection.style.display = isWifi ? "flex" : "none";
+    usbAutoCard.classList.toggle("visible", !isWifi);
+
+    // Clear stale QR/token visuals when switching transports
+    activePayload = "";
+    pairUriPreview.textContent = "—";
+    updateFooter();
+
+    if (isWifi) {
+      clearInterval(usbPollTimer);
+      createOrRefreshPairingSession({ forceNew: true });
+    } else {
+      scanUsbDevices();
+      clearInterval(usbPollTimer);
+      usbPollTimer = setInterval(scanUsbDevices, 4000);
+    }
+  }
+
+  async function scanUsbDevices() {
+    try {
+      const res = await fetch(`${relayHttp}/api/devices?_=${Date.now()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      const devices = Array.isArray(data.devices) ? data.devices : [];
 
-      lastPairingPayload = data.payload || "";
-      if (data.host) {
-        if (!detectedLanHost && !data.host.startsWith("127.0.0.1")) {
-          detectedLanHost = data.host.split(":")[0];
-        }
-        if (hostTag) hostTag.textContent = data.host;
+      if (devices.length === 0) {
+        usbDeviceTitle.textContent = "No ADB devices detected";
+        usbDeviceSubtitle.textContent = "Enable USB Debugging on your Android device and plug in a USB cable.";
+        usbDeviceSelect.style.display = "none";
+        btnUsbConnectNow.disabled = true;
+        return;
       }
 
-      ttlSecondsLeft = Number(data.ttl || 120);
-      ttlCountdown.textContent = `${ttlSecondsLeft}s`;
-
-      // Render styled pairing QR directly into the center container
-      if (window.QrGen && typeof window.QrGen.buildQr === "function") {
-        window.QrGen.buildQr(qrContainer, data.payload, data.qrDataUrl);
-      } else if (data.qrDataUrl) {
-        qrContainer.innerHTML = `<img src="${data.qrDataUrl}" alt="Pairing QR" style="width:260px; height:260px; display:block;" />`;
+      const authorized = devices.filter(d => d.authorized);
+      usbDeviceSelect.innerHTML = "";
+      for (const d of devices) {
+        const opt = document.createElement("option");
+        opt.value = d.serial;
+        opt.textContent = `${d.model} (${d.serial}) — ${d.state.toUpperCase()}`;
+        opt.disabled = !d.authorized;
+        usbDeviceSelect.appendChild(opt);
       }
+      usbDeviceSelect.style.display = "block";
+      btnUsbConnectNow.disabled = authorized.length === 0;
 
-      pulseDot.style.background = "var(--success)";
-      pulseDot.style.boxShadow = "0 0 8px var(--success)";
-      qrBadgeText.textContent = targetHost === "127.0.0.1" ? "USB Link Ready" : "Direct Link Ready";
-
-      // Countdown & Automatic Refresh before expiration (only when waiting for connection)
-      clearInterval(pairingTtlTimer);
-      pairingTtlTimer = setInterval(() => {
-        if (isStreamActive) {
-          ttlCountdown.textContent = "Active";
-          return;
+      if (authorized.length === 0) {
+        const unauth = devices.find(d => d.state === "unauthorized");
+        if (unauth) {
+          usbDeviceTitle.textContent = `Unauthorized: ${unauth.serial}`;
+          usbDeviceSubtitle.textContent = "Unlock your phone and tap \"Allow USB debugging\", then click Rescan.";
+        } else {
+          usbDeviceTitle.textContent = "Device offline";
+          usbDeviceSubtitle.textContent = "Unplug and reconnect the USB cable, then click Rescan.";
         }
-        ttlSecondsLeft--;
-        ttlCountdown.textContent = `${ttlSecondsLeft}s`;
-        if (ttlSecondsLeft <= 5) {
-          clearInterval(pairingTtlTimer);
-          if (!isStreamActive) {
-            initInstantPairing(selectedHost); // Refresh token automatically if never connected
-          }
-        }
-      }, 1000);
-
-      // Pre-connect WebSocket signaling / viewer receiver immediately
-      connectRelaySocket(data.token);
-
-      // Check USB status immediately for instant auto-connect
-      checkUsbStatus();
-      clearInterval(usbPollTimer);
-      usbPollTimer = setInterval(checkUsbStatus, 3000);
-    } catch (err) {
-      console.warn("Pairing fetch failed:", err);
-      qrBadgeText.textContent = "Retrying Link…";
-      pulseDot.style.background = "var(--danger)";
-      pulseDot.style.boxShadow = "0 0 8px var(--danger)";
-      setTimeout(() => {
-        if (!isStreamActive) initInstantPairing(selectedHost);
-      }, 3000);
+      } else {
+        usbDeviceTitle.textContent = `${authorized.length} authorized device${authorized.length > 1 ? "s" : ""} ready`;
+        usbDeviceSubtitle.textContent = "Select your device and click Connect to establish an ADB reverse tunnel.";
+        usbDeviceSelect.value = authorized[0].serial;
+      }
+    } catch {
+      usbDeviceTitle.textContent = "Unable to query ADB devices";
+      usbDeviceSubtitle.textContent = "Verify the relay server is running and ADB is installed.";
+      btnUsbConnectNow.disabled = true;
     }
   }
 
-  // ---------- Stream Active Transition (Separate Screen with Perfect Square Corners) ----------
-  function markStreamActive(mode = "canvas") {
-    clearInterval(usbPollTimer);
-    isUsbConnecting = false;
-    if (!isStreamActive) {
-      isStreamActive = true;
-      // Instantly hide the QR overlay and present the separate pop-up screen
-      qrOverlay.classList.add("hidden");
-      separateScreenWrapper.classList.add("visible");
-      showToast("Connected: Separate pop-up screen active", 2200);
+  async function connectSelectedUsbDevice() {
+    const serial = usbDeviceSelect.value;
+    if (!serial) {
+      setWarning("Select an authorized USB device first.", true);
+      return;
     }
+    const cleanedId = sanitizeDeviceId(deviceIdInput.value) || deviceId;
+    deviceId = cleanedId;
+    setWarning("");
+    btnUsbConnectNow.disabled = true;
+    setState("CONNECTING");
 
+    try {
+      const url = `${relayHttp}/api/usb/connect?d=${encodeURIComponent(deviceId)}&serial=${encodeURIComponent(serial)}&_=${Date.now()}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "USB connection failed");
+      }
+      activeSessionId = data.sessionId || null;
+      activeToken = data.token;
+      activePayload = data.payload || "";
+      sessionExpiresAt = data.expiresAt || (Date.now() + (data.ttl || 120) * 1000);
+      updateFooter();
+      startTtlCountdown();
+      manualDisconnect = false;
+      connectRelaySocket(activeToken);
+      showToast(`USB tunnel established for ${data.model || serial}`);
+    } catch (err) {
+      setState("ERROR");
+      setWarning(err.message || "USB connection failed.", true);
+    } finally {
+      btnUsbConnectNow.disabled = false;
+    }
+  }
+
+  // ---------- WebSocket & Telemetry ----------
+  function connectRelaySocket(token) {
+    if (!token) return;
+    if (ws) {
+      const prev = ws;
+      ws = null;
+      try { prev.close(); } catch (_) {}
+    }
+    clearInterval(pingTimer);
+
+    const socket = new WebSocket(`${relayWs}/ws?role=viewer&d=${encodeURIComponent(deviceId)}&t=${encodeURIComponent(token)}`);
+    ws = socket;
+    ws.binaryType = "blob";
+
+    socket.onopen = () => {
+      reconnectAttempts = 0;
+      initWebRtc();
+      // Start real RTT ping loop
+      pingTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+        }
+      }, 2000);
+    };
+
+    socket.onmessage = (ev) => {
+      if (typeof ev.data !== "string") {
+        pendingBlob = ev.data;
+        if (!isRendering) renderFrame();
+        return;
+      }
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "pong" && typeof msg.t === "number") {
+          lastRttMs = Math.max(0, Math.round(performance.now() - msg.t));
+          latencyMetric.textContent = `${lastRttMs} ms`;
+        } else if (msg.type === "offer" || msg.type === "answer" || msg.type === "candidate") {
+          handleWebRtcSignaling(msg);
+        } else if (msg.type === "device-connected") {
+          setState("CONNECTED");
+          enterMirrorMode("canvas");
+          showToast(`Connected to ${msg.deviceId}`);
+        } else if (msg.type === "device-disconnected") {
+          exitMirrorMode("Device disconnected");
+        }
+      } catch (_) {}
+    };
+
+    socket.onclose = (ev) => {
+      if (ws !== socket) return;
+      clearInterval(pingTimer);
+      if (manualDisconnect) return;
+
+      if (ev.code === 4001) {
+        activeToken = null;
+        if (isStreamActive) {
+          exitMirrorMode("Session token expired or revoked");
+        } else {
+          setState("EXPIRED");
+          setWarning("Session token expired or revoked. Click Refresh (R) to pair again.");
+        }
+        return;
+      }
+
+      if (isStreamActive) {
+        setState("RECONNECTING", "Attempting to reconnect stream…");
+      }
+      const delay = Math.min(10000, 1500 * Math.pow(1.5, reconnectAttempts++));
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (!manualDisconnect && activeToken) {
+          connectRelaySocket(activeToken);
+        }
+      }, delay);
+    };
+  }
+
+  function enterMirrorMode(mode = "canvas") {
+    clearInterval(usbPollTimer);
+    isStreamActive = true;
     activeMode = mode;
+    qrOverlay.classList.add("hidden");
+    separateScreenWrapper.classList.add("visible");
+    btnReturnToMirror.style.display = "inline-flex";
+
     if (mode === "webrtc") {
       remoteVideo.style.display = "block";
       screenCanvas.style.display = "none";
       protocolBadge.textContent = "WEBRTC (HW)";
-      protocolBadge.className = "badge badge-ok";
     } else {
       remoteVideo.style.display = "none";
       screenCanvas.style.display = "block";
       protocolBadge.textContent = "FAST WS";
-      protocolBadge.className = "badge badge-ok";
     }
-
-    hudStatusDot.style.background = "var(--success)";
-    hudStatusDot.style.boxShadow = "0 0 8px var(--success)";
-    hudStatusText.textContent = "LIVE";
+    setState("CONNECTED");
   }
 
-  function markStreamInactive(reason = "") {
+  function exitMirrorMode(reason = "") {
     isStreamActive = false;
-    isUsbConnecting = false;
-    hudStatusDot.style.background = "var(--danger)";
-    hudStatusDot.style.boxShadow = "none";
-    hudStatusText.textContent = "OFFLINE";
-    fpsMetric.textContent = "0 FPS";
-
-    // Re-display QR pairing view
-    qrOverlay.classList.remove("hidden");
+    btnReturnToMirror.style.display = "none";
     separateScreenWrapper.classList.remove("visible");
-    if (reason) showToast(reason, 3500);
-
-    // Resume checking USB status for auto-connect
-    if (!manualLanSelected) {
-      clearInterval(usbPollTimer);
-      usbPollTimer = setInterval(checkUsbStatus, 3500);
-      checkUsbStatus();
-    }
+    qrOverlay.classList.remove("hidden");
+    resetTelemetry();
+    setState("DISCONNECTED", reason);
+    if (reason) showToast(reason, 3200);
   }
 
-  // ---------- High-Performance Zero-Copy Canvas Frame Rendering ----------
+  // ---------- Frame Renderer ----------
   let isRendering = false;
   let pendingBlob = null;
 
@@ -419,15 +573,9 @@
     isRendering = true;
     const blob = pendingBlob;
     pendingBlob = null;
-
-    const frameStart = performance.now();
     try {
       if (window.createImageBitmap) {
-        const bmp = await createImageBitmap(blob, {
-          premultiplyAlpha: "none",
-          colorSpaceConversion: "none",
-        });
-
+        const bmp = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
         if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
           screenCanvas.width = bmp.width;
           screenCanvas.height = bmp.height;
@@ -435,254 +583,96 @@
           contentHeight = bmp.height;
           resMetric.textContent = `${contentWidth}×${contentHeight}`;
         }
-
         ctx.drawImage(bmp, 0, 0);
         bmp.close();
-      } else {
-        await new Promise((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            if (screenCanvas.width !== img.naturalWidth || screenCanvas.height !== img.naturalHeight) {
-              screenCanvas.width = img.naturalWidth;
-              screenCanvas.height = img.naturalHeight;
-              contentWidth = img.naturalWidth;
-              contentHeight = img.naturalHeight;
-              resMetric.textContent = `${contentWidth}×${contentHeight}`;
-            }
-            ctx.drawImage(img, 0, 0);
-            URL.revokeObjectURL(img.src);
-            resolve();
-          };
-          img.src = URL.createObjectURL(blob);
-        });
       }
-
-      markStreamActive("canvas");
-
-      // FPS and Latency Calculation (500ms moving window for responsive telemetry)
+      if (!isStreamActive || activeMode !== "canvas") {
+        enterMirrorMode("canvas");
+      }
       frameCount++;
       const now = performance.now();
       const elapsed = now - lastFpsTimestamp;
       if (elapsed >= 500) {
-        estimatedFps = Math.round((frameCount * 1000) / elapsed);
-        fpsMetric.textContent = `${estimatedFps} FPS`;
+        fpsMetric.textContent = `${Math.round((frameCount * 1000) / elapsed)} FPS`;
         frameCount = 0;
         lastFpsTimestamp = now;
       }
-      latencyMetric.textContent = `${Math.round(now - frameStart)} ms`;
-    } catch (err) {
-      console.warn("Frame render error:", err);
+    } catch {
+      // ignore corrupted frame
     } finally {
       isRendering = false;
-      if (pendingBlob) {
-        // Zero-latency microtask dispatch: unlocks up to 120 FPS directly to the front buffer
-        queueMicrotask(renderFrame);
-      }
+      if (pendingBlob) queueMicrotask(renderFrame);
     }
   }
 
-  // ---------- WebRTC Engine with Aggressive Optimization ----------
+  // ---------- WebRTC Signaling ----------
   function initWebRtc() {
     if (peerConnection) {
       try { peerConnection.close(); } catch (_) {}
     }
-
-    const rtcConfig = {
-      iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" },
-      ],
-      sdpSemantics: "unified-plan",
+    peerConnection = new RTCPeerConnection({
+      iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
-    };
-
-    peerConnection = new RTCPeerConnection(rtcConfig);
-
+    });
     peerConnection.ontrack = (event) => {
-      console.log("[WebRTC] Received remote stream track:", event.track.kind);
-      if (event.streams && event.streams[0]) {
-        remoteVideo.srcObject = event.streams[0];
-      } else {
-        const inboundStream = new MediaStream([event.track]);
-        remoteVideo.srcObject = inboundStream;
-      }
-
-      const receiver = event.receiver;
-      if (receiver) {
-        if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
-        if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
-      }
-
-      if (event.track) {
-        event.track.contentHint = "motion";
-      }
-
+      remoteVideo.srcObject = event.streams?.[0] || new MediaStream([event.track]);
       remoteVideo.onloadedmetadata = () => {
-        contentWidth = remoteVideo.videoWidth || 1080;
-        contentHeight = remoteVideo.videoHeight || 2400;
+        contentWidth = remoteVideo.videoWidth;
+        contentHeight = remoteVideo.videoHeight;
         resMetric.textContent = `${contentWidth}×${contentHeight}`;
-        markStreamActive("webrtc");
       };
-
-      markStreamActive("webrtc");
+      enterMirrorMode("webrtc");
     };
-
-    peerConnection.ondatachannel = (event) => {
-      dataChannel = event.channel;
-    };
-
+    peerConnection.ondatachannel = (event) => { dataChannel = event.channel; };
     peerConnection.onicecandidate = (event) => {
       if (event.candidate && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({
-          type: "candidate",
-          candidate: event.candidate,
-        }));
+        ws.send(JSON.stringify({ type: "candidate", candidate: event.candidate }));
       }
     };
-
-    peerConnection.onconnectionstatechange = () => {
-      if (peerConnection.connectionState === "connected") {
-        markStreamActive("webrtc");
-      } else if (peerConnection.connectionState === "disconnected" || peerConnection.connectionState === "failed") {
-        if (activeMode === "webrtc") {
-          markStreamInactive("WebRTC stream disconnected");
-        }
-      }
-    };
-  }
-
-  function optimizeSdpForSpeed(sdp) {
-    let modified = sdp;
-    if (!modified.includes("b=AS:")) {
-      modified = modified.replace(/m=video ([^\r\n]+)\r\n/, "m=video $1\r\nb=AS:12000\r\nb=TIAS:12000000\r\n");
-    }
-    modified = modified.replace(/a=fmtp:(\d+) ([^\r\n]+)/g, (match, pt, params) => {
-      return `a=fmtp:${pt} ${params};x-google-min-bitrate=4000;x-google-max-bitrate=16000;x-google-start-bitrate=8000`;
-    });
-    return modified;
   }
 
   async function handleWebRtcSignaling(msg) {
     if (!peerConnection) initWebRtc();
-
     if (msg.type === "offer") {
       await peerConnection.setRemoteDescription(new RTCSessionDescription(msg.offer));
       const answer = await peerConnection.createAnswer();
-      const optimizedSdp = optimizeSdpForSpeed(answer.sdp);
-      const optimizedAnswer = new RTCSessionDescription({ type: answer.type, sdp: optimizedSdp });
-      await peerConnection.setLocalDescription(optimizedAnswer);
-
+      await peerConnection.setLocalDescription(answer);
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "answer", answer: optimizedAnswer }));
+        ws.send(JSON.stringify({ type: "answer", answer }));
       }
     } else if (msg.type === "answer") {
       await peerConnection.setRemoteDescription(new RTCSessionDescription(msg.answer));
     } else if (msg.type === "candidate" && msg.candidate) {
-      try {
-        await peerConnection.addIceCandidate(new RTCIceCandidate(msg.candidate));
-      } catch (e) {
-        console.warn("Error adding ICE candidate:", e);
-      }
+      await peerConnection.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
     }
   }
 
-  // ---------- Relay WebSocket Handshake & Life-cycle ----------
-  let currentToken = null;
-  let reconnectTimer = null;
-
-  function connectRelaySocket(token) {
-    if (token) currentToken = token;
-    if (ws) {
-      const oldWs = ws;
-      ws = null;
-      try { oldWs.close(); } catch (_) {}
-    }
-
-    const wsUrl = `${relayWs}/ws?role=viewer&d=${encodeURIComponent(deviceId)}&t=${encodeURIComponent(currentToken)}`;
-    const socket = new WebSocket(wsUrl);
-    ws = socket;
-    ws.binaryType = "blob";
-
-    ws.onopen = () => {
-      console.log("[WS] Viewer connected to relay");
-      hudStatusText.textContent = "LISTENING";
-      initWebRtc();
-    };
-
-    ws.onmessage = (ev) => {
-      if (typeof ev.data !== "string") {
-        pendingBlob = ev.data;
-        if (!isRendering) {
-          renderFrame();
-        }
-        return;
-      }
-
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "offer" || msg.type === "answer" || msg.type === "candidate") {
-          handleWebRtcSignaling(msg);
-        } else if (msg.type === "device-connected") {
-          showToast(`Device ${msg.deviceId} connected! Stream launching…`, 2500);
-        } else if (msg.type === "device-disconnected") {
-          markStreamInactive(`Device ${msg.deviceId} disconnected`);
-        }
-      } catch (_) {}
-    };
-
-    ws.onclose = (ev) => {
-      if (ws !== socket && ws !== null) return; // superseded
-      console.log("[WS] Viewer disconnected, code:", ev.code);
-      clearTimeout(reconnectTimer);
-      if (ev.code === 4001) {
-        // Token expired or invalid -> mint a fresh pairing token automatically
-        currentToken = null;
-        if (!isStreamActive) {
-          showToast("Pairing token expired — refreshing QR…", 2000);
-        }
-        reconnectTimer = setTimeout(() => initInstantPairing(selectedHost), 1000);
-        return;
-      }
-      if (isStreamActive) {
-        showToast("Reconnecting stream…", 1500);
-      }
-      reconnectTimer = setTimeout(() => {
-        if (currentToken) {
-          connectRelaySocket(currentToken);
-        } else if (!isStreamActive) {
-          initInstantPairing(selectedHost);
-        }
-      }, 1500);
-    };
-
-    ws.onerror = (err) => {
-      console.warn("[WS] Error:", err);
-    };
-  }
-
-  // ---------- Direct Interactive Remote Access ----------
-  function sendCommand(cmdObj) {
+  // ---------- Input & Coordinate Scaling ----------
+  function sendCommand(cmd) {
     if (dataChannel && dataChannel.readyState === "open") {
-      dataChannel.send(JSON.stringify(cmdObj));
-      return;
+      dataChannel.send(JSON.stringify(cmd));
+      return true;
     }
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(cmdObj));
+      ws.send(JSON.stringify(cmd));
+      return true;
     }
+    showToast("Not connected to device", 1800);
+    return false;
   }
 
   function getNormalizedCoords(e) {
     const target = activeMode === "webrtc" ? remoteVideo : screenCanvas;
     const rect = target.getBoundingClientRect();
+    const cw = contentWidth || target.width || 1;
+    const ch = contentHeight || target.height || 1;
     const elemRatio = rect.width / rect.height;
-    const streamRatio = contentWidth / contentHeight;
-
+    const streamRatio = cw / ch;
     let displayW = rect.width;
     let displayH = rect.height;
     let offsetX = 0;
     let offsetY = 0;
-
     if (!isCoverFit) {
       if (elemRatio > streamRatio) {
         displayH = rect.height;
@@ -694,15 +684,12 @@
         offsetY = (rect.height - displayH) / 2;
       }
     }
-
-    const clickX = e.clientX - rect.left - offsetX;
-    const clickY = e.clientY - rect.top - offsetY;
-
-    const u = Math.max(0, Math.min(1, clickX / displayW));
-    const v = Math.max(0, Math.min(1, clickY / displayH));
-    const inside = clickX >= 0 && clickX <= displayW && clickY >= 0 && clickY <= displayH;
-
-    return { u, v, inside };
+    const x = e.clientX - rect.left - offsetX;
+    const y = e.clientY - rect.top - offsetY;
+    return {
+      u: Math.max(0, Math.min(1, x / displayW)),
+      v: Math.max(0, Math.min(1, y / displayH)),
+    };
   }
 
   function showTouchRipple(clientX, clientY) {
@@ -711,156 +698,217 @@
     ripple.style.left = `${clientX}px`;
     ripple.style.top = `${clientY}px`;
     document.body.appendChild(ripple);
-    setTimeout(() => ripple.remove(), 400);
+    setTimeout(() => ripple.remove(), 360);
   }
 
-  let touchStart = null;
-
-  displayWrapper.addEventListener("mousedown", (e) => {
-    const coords = getNormalizedCoords(e);
-    touchStart = {
-      u: coords.u,
-      v: coords.v,
-      time: performance.now(),
-      clientX: e.clientX,
-      clientY: e.clientY,
-    };
+  let pointerStart = null;
+  displayWrapper.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    try { displayWrapper.setPointerCapture(e.pointerId); } catch (_) {}
+    const { u, v } = getNormalizedCoords(e);
+    pointerStart = { id: e.pointerId, u, v, time: performance.now(), x: e.clientX, y: e.clientY };
     showTouchRipple(e.clientX, e.clientY);
   });
 
-  displayWrapper.addEventListener("mouseup", (e) => {
-    if (!touchStart) return;
-    const coords = getNormalizedCoords(e);
-    const duration = performance.now() - touchStart.time;
-    const dx = Math.abs(e.clientX - touchStart.clientX);
-    const dy = Math.abs(e.clientY - touchStart.clientY);
-
+  displayWrapper.addEventListener("pointerup", (e) => {
+    if (!pointerStart || pointerStart.id !== e.pointerId) return;
+    try { displayWrapper.releasePointerCapture(e.pointerId); } catch (_) {}
+    const { u, v } = getNormalizedCoords(e);
+    const duration = performance.now() - pointerStart.time;
+    const dx = Math.abs(e.clientX - pointerStart.x);
+    const dy = Math.abs(e.clientY - pointerStart.y);
     if (dx < 14 && dy < 14 && duration < 400) {
-      sendCommand({ type: "tap", x: touchStart.u, y: touchStart.v });
+      sendCommand({ type: "tap", x: pointerStart.u, y: pointerStart.v });
     } else {
       sendCommand({
         type: "swipe",
-        x1: touchStart.u,
-        y1: touchStart.v,
-        x2: coords.u,
-        y2: coords.v,
+        x1: pointerStart.u,
+        y1: pointerStart.v,
+        x2: u,
+        y2: v,
         duration: Math.max(100, Math.min(800, Math.round(duration))),
       });
     }
-    touchStart = null;
+    pointerStart = null;
   });
+
+  displayWrapper.addEventListener("pointercancel", () => { pointerStart = null; });
 
   displayWrapper.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const coords = getNormalizedCoords(e);
-    const v2 = e.deltaY > 0 ? Math.max(0.1, coords.v - 0.25) : Math.min(0.9, coords.v + 0.25);
-    sendCommand({
-      type: "swipe",
-      x1: coords.u,
-      y1: coords.v,
-      x2: coords.u,
-      y2: v2,
-      duration: 160,
-    });
+    const { u, v } = getNormalizedCoords(e);
+    const v2 = e.deltaY > 0 ? Math.max(0.08, v - 0.25) : Math.min(0.92, v + 0.25);
+    sendCommand({ type: "swipe", x1: u, y1: v, x2: u, y2: v2, duration: 160 });
   }, { passive: false });
 
-  // Navigation Buttons
-  navBackBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "BACK" }));
-  navHomeBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "HOME" }));
-  navRecentsBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "RECENTS" }));
-  navPowerBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "POWER" }));
-  navNotifBtn?.addEventListener("click", () => {
+  // ---------- Controls ----------
+  function toggleQrOverlay() {
+    const opening = qrOverlay.classList.contains("hidden");
+    qrOverlay.classList.toggle("hidden", !opening);
+    btnReturnToMirror.style.display = (opening && isStreamActive) ? "inline-flex" : "none";
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => showToast("Fullscreen unavailable"));
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  function captureScreenshot() {
+    try {
+      const snap = document.createElement("canvas");
+      if (activeMode === "webrtc" && remoteVideo.videoWidth > 0) {
+        snap.width = remoteVideo.videoWidth;
+        snap.height = remoteVideo.videoHeight;
+        snap.getContext("2d").drawImage(remoteVideo, 0, 0);
+      } else {
+        snap.width = screenCanvas.width;
+        snap.height = screenCanvas.height;
+        snap.getContext("2d").drawImage(screenCanvas, 0, 0);
+      }
+      const link = document.createElement("a");
+      link.download = `${deviceId}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+      link.href = snap.toDataURL("image/png");
+      link.click();
+      showToast("Screenshot saved (PNG)");
+    } catch {
+      showToast("Screenshot failed", 2000);
+    }
+  }
+
+  function sendQuickText() {
+    const text = quickTypeInput.value;
+    if (!text.trim()) return;
+    if (sendCommand({ type: "text", text })) {
+      quickTypeInput.value = "";
+      showToast("Text sent to device", 1200);
+    }
+  }
+
+  // Event bindings
+  btnHostLan.addEventListener("click", () => switchTransport("wifi"));
+  btnHostUsb.addEventListener("click", () => switchTransport("usb"));
+  btnUsbRescan.addEventListener("click", scanUsbDevices);
+  btnUsbConnectNow.addEventListener("click", connectSelectedUsbDevice);
+  btnRefreshQr.addEventListener("click", () => createOrRefreshPairingSession({ forceNew: false }));
+  btnCancelPairing.addEventListener("click", cancelPairingSession);
+  btnReturnToMirror.addEventListener("click", () => qrOverlay.classList.add("hidden"));
+  btnCopyPairUrl.addEventListener("click", async () => {
+    if (!activePayload) return showToast("No pairing link available");
+    try {
+      await navigator.clipboard.writeText(activePayload);
+      showToast("Pairing link copied");
+    } catch {
+      showToast("Clipboard permission denied", 2200);
+    }
+  });
+  deviceIdInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      createOrRefreshPairingSession({ forceNew: true });
+    }
+  });
+
+  btnPopoutWindow.addEventListener("click", () => {
+    window.open(`popup.html?d=${encodeURIComponent(deviceId)}`, "AndroidMirroringPopup", "width=460,height=900,resizable=yes");
+  });
+  fitModeBtn.addEventListener("click", () => {
+    isCoverFit = !isCoverFit;
+    screenCanvas.classList.toggle("fit-cover", isCoverFit);
+    remoteVideo.classList.toggle("fit-cover", isCoverFit);
+    fitModeBtn.textContent = isCoverFit ? "Fill" : "Fit";
+  });
+  fullscreenBtn.addEventListener("click", toggleFullscreen);
+  toggleQrBtn.addEventListener("click", toggleQrOverlay);
+  btnDisconnectScreen.addEventListener("click", () => {
+    if (isStreamActive && !confirm(`Disconnect from ${deviceId}?`)) return;
+    manualDisconnect = true;
+    clearInterval(pingTimer);
+    clearTimeout(reconnectTimer);
+    if (ws) { try { ws.close(1000, "operator disconnect"); } catch (_) {} ws = null; }
+    if (peerConnection) { try { peerConnection.close(); } catch (_) {} peerConnection = null; }
+    exitMirrorMode("Disconnected");
+    createOrRefreshPairingSession({ forceNew: true });
+  });
+
+  navBackBtn.addEventListener("click", () => sendCommand({ type: "key", key: "BACK" }));
+  navHomeBtn.addEventListener("click", () => sendCommand({ type: "key", key: "HOME" }));
+  navRecentsBtn.addEventListener("click", () => sendCommand({ type: "key", key: "RECENTS" }));
+  navPowerBtn.addEventListener("click", () => sendCommand({ type: "key", key: "POWER" }));
+  navNotifBtn.addEventListener("click", () => {
     notifExpanded = !notifExpanded;
     sendCommand({ type: notifExpanded ? "notifications" : "collapse-notifications" });
     navNotifBtn.textContent = notifExpanded ? "▴ Close" : "▾ Shade";
   });
-
-  // Stream Quality selector
-  qualitySelect?.addEventListener("change", () => {
+  btnScreenshot.addEventListener("click", captureScreenshot);
+  qualitySelect.addEventListener("change", () => {
     const q = Number(qualitySelect.value);
-    if (Number.isFinite(q) && q >= 20 && q <= 95) {
-      sendCommand({ type: "config", quality: q });
-      showToast(`Stream quality set to ${q}%`, 1500);
+    if (Number.isFinite(q) && q >= 20 && q <= 95 && sendCommand({ type: "config", quality: q })) {
+      showToast(`Quality preset set to ${q}%`);
     }
   });
-
-  // Screenshot capture
-  function captureScreenshot() {
-    try {
-      const snapCanvas = document.createElement("canvas");
-      if (activeMode === "webrtc" && remoteVideo.videoWidth > 0) {
-        snapCanvas.width = remoteVideo.videoWidth;
-        snapCanvas.height = remoteVideo.videoHeight;
-        snapCanvas.getContext("2d").drawImage(remoteVideo, 0, 0);
-      } else {
-        snapCanvas.width = screenCanvas.width;
-        snapCanvas.height = screenCanvas.height;
-        snapCanvas.getContext("2d").drawImage(screenCanvas, 0, 0);
-      }
-      const link = document.createElement("a");
-      const ts = new Date().toISOString().replace(/[:.]/g, "-");
-      link.download = `${deviceId}-${ts}.png`;
-      link.href = snapCanvas.toDataURL("image/png");
-      link.click();
-      showToast("Screenshot saved", 1600);
-    } catch (err) {
-      showToast("Screenshot failed", 1800);
-    }
-  }
-  btnScreenshot?.addEventListener("click", captureScreenshot);
-
-  // Quick Typing
-  function sendQuickText() {
-    if (!quickTypeInput) return;
-    const text = quickTypeInput.value;
-    if (!text) return;
-    sendCommand({ type: "text", text });
-    quickTypeInput.value = "";
-    showToast("Sent text to device", 1200);
-  }
-  quickSendBtn?.addEventListener("click", sendQuickText);
-  quickTypeInput?.addEventListener("keydown", (e) => {
+  quickSendBtn.addEventListener("click", sendQuickText);
+  quickTypeInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       sendQuickText();
     }
   });
 
-  // Physical Keyboard Shortcuts
-  window.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+  // Shortcuts help modal
+  const toggleShortcuts = () => shortcutsModal.classList.toggle("visible");
+  btnShortcuts.addEventListener("click", toggleShortcuts);
+  btnHelpPairing.addEventListener("click", toggleShortcuts);
+  closeShortcutsBtn.addEventListener("click", () => shortcutsModal.classList.remove("visible"));
+  shortcutsModal.addEventListener("click", (e) => {
+    if (e.target === shortcutsModal) shortcutsModal.classList.remove("visible");
+  });
 
-    if (e.key === "Escape") {
-      e.preventDefault();
-      sendCommand({ type: "key", key: "BACK" });
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      sendCommand({ type: "key", key: "HOME" });
-    } else if (e.key === "q" || e.key === "Q") {
-      toggleQrOverlay();
+  // Context-aware keyboard shortcuts (ignore while typing, guard held keys)
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat) return;
+    const tag = e.target.tagName;
+    const isEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
+    if (e.key === "Escape" && shortcutsModal.classList.contains("visible")) {
+      shortcutsModal.classList.remove("visible");
+      return;
+    }
+    if (isEditable) return;
+
+    if (e.key === "?") {
+      toggleShortcuts();
     } else if (e.key === "f" || e.key === "F") {
       toggleFullscreen();
+    } else if (e.key === "q" || e.key === "Q") {
+      toggleQrOverlay();
     } else if (e.key === "s" || e.key === "S") {
       if (isStreamActive) captureScreenshot();
     } else if (e.key === "r" || e.key === "R") {
-      if (!isStreamActive) initInstantPairing(selectedHost);
+      if (!qrOverlay.classList.contains("hidden")) {
+        createOrRefreshPairingSession({ forceNew: false });
+      }
+    } else if (e.key === "Escape") {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else if (isStreamActive) {
+        e.preventDefault();
+        sendCommand({ type: "key", key: "BACK" });
+      }
+    } else if (e.key === "Home" && isStreamActive) {
+      e.preventDefault();
+      sendCommand({ type: "key", key: "HOME" });
     }
   });
 
-  // ---------- Initialize Immediately on Page Load ----------
+  // ---------- Bootstrap ----------
   async function bootstrap() {
-    try {
-      const infoRes = await fetch(`${relayHttp}/api/info?_=${Date.now()}`);
-      if (infoRes.ok) {
-        const info = await infoRes.json();
-        if (info.lanIp && info.lanIp !== "127.0.0.1") {
-          detectedLanHost = info.lanIp;
-          if (!selectedHost) selectedHost = detectedLanHost;
-        }
-        if (hostTag && info.wsHost) hostTag.textContent = info.wsHost;
-      }
-    } catch (_) {}
-    initInstantPairing(selectedHost);
+    deviceIdInput.value = deviceId;
+    resetTelemetry();
+    updateFooter();
+    await loadServerInfo();
+    await createOrRefreshPairingSession({ forceNew: true });
   }
 
   if (document.readyState === "loading") {
