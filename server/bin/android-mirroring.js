@@ -17,6 +17,7 @@ if (!fs.existsSync(nodeModulesDir) && !fs.existsSync(rootNodeModulesDir)) {
     execFileSync(npmCmd, ["install", "--omit=dev", "--no-audit", "--no-fund"], {
       cwd: serverDir,
       stdio: "inherit",
+      shell: process.platform === "win32",
     });
   } catch (err) {
     console.error("Failed to install dependencies automatically:", err.message);
