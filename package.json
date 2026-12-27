@@ -1,0 +1,32 @@
+{
+  "name": "android-mirroring",
+  "version": "1.1.0",
+  "description": "Cross-platform Android Mirroring terminal CLI, relay server, and dashboard (Windows, Linux, macOS)",
+  "bin": {
+    "android-mirroring": "./server/bin/android-mirroring.js"
+  },
+  "files": [
+    "server/bin/",
+    "server/src/",
+    "server/package.json",
+    "dashboard/",
+    ".env.example",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node server/bin/android-mirroring.js",
+    "dev": "node --watch server/src/index.js",
+    "pack:release": "npm pack"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "jsonwebtoken": "^9.0.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.17.0"
+  }
+}

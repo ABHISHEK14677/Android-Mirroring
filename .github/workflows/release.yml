@@ -1,0 +1,85 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  npm-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-mirroring-npm
+          path: android-mirroring-*.tgz
+
+  build-bundles:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win-x64
+            archive: android-mirroring-win-x64.zip
+          - os: ubuntu-latest
+            platform: linux-x64
+            archive: android-mirroring-linux-x64.tar.gz
+          - os: macos-latest
+            platform: macos-arm64
+            archive: android-mirroring-macos-arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install production dependencies
+        shell: bash
+        run: cd server && npm ci --omit=dev
+      - name: Assemble bundle
+        shell: bash
+        run: |
+          mkdir -p dist/android-mirroring
+          cp -r server dashboard .env.example README.md LICENSE dist/android-mirroring/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cat << 'EOF' > dist/android-mirroring/android-mirroring.cmd
+          @echo off
+          node "%~dp0server\bin\android-mirroring.js" %*
+          EOF
+            cd dist && 7z a -tzip "../${{ matrix.archive }}" android-mirroring
+          else
+            cat << 'EOF' > dist/android-mirroring/android-mirroring
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          exec node "$DIR/server/bin/android-mirroring.js" "$@"
+          EOF
+            chmod +x dist/android-mirroring/android-mirroring dist/android-mirroring/server/bin/android-mirroring.js
+            tar -czf "${{ matrix.archive }}" -C dist android-mirroring
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ matrix.archive }}
+
+  publish-release:
+    needs: [npm-package, build-bundles]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*

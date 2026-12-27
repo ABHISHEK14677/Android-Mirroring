@@ -225,7 +225,7 @@
   const statusBadge = document.getElementById("statusBadge");
 
   const relayHost = window.location.hostname || "localhost";
-  const relayPort = window.location.port ? Number(window.location.port) : 8443;
+  const relayPort = window.location.port ? Number(window.location.port) : 8000;
   const relayHttp = `${window.location.protocol === "https:" ? "https:" : "http:"}//${relayHost}:${relayPort}`;
   const relayWs = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${relayHost}:${relayPort}`;
 

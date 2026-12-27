@@ -115,6 +115,54 @@ remote-screen-qr/
 
 ---
 
+## Cross-Platform Terminal CLI & Downloadable Packages
+
+Run **Android Mirroring** directly from your terminal on **Windows**, **Linux**, or **macOS**:
+
+### Install CLI Globally
+
+- **Linux / macOS:**
+  ```bash
+  ./scripts/install.sh
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  .\scripts\install.ps1
+  ```
+- **Via npm / npx:**
+  ```bash
+  npm install -g .
+  android-mirroring
+  ```
+
+### CLI Options
+
+By default the server binds to **`0.0.0.0:8000`** so other devices on your Wi-Fi / LAN (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`) can reach it.
+
+```bash
+android-mirroring --host 0.0.0.0 --port 8000
+android-mirroring -H 127.0.0.1 -p 9000   # localhost-only override
+HOST=0.0.0.0 PORT=8080 android-mirroring # environment variable override
+```
+
+On startup, the terminal prints both URLs:
+```
+Android Mirroring relay server started
+  Binding:      0.0.0.0:8000
+  Local URL:    http://127.0.0.1:8000
+  Network URL:  http://<LOCAL_LAN_IP>:8000
+```
+
+### Downloadable Release Bundles (Windows, Linux, macOS)
+
+Tagging a release (e.g. `git tag v1.1.0 && git push origin v1.1.0`) triggers [release.yml](.github/workflows/release.yml) to build and attach:
+- `android-mirroring-win-x64.zip` (includes `android-mirroring.cmd`)
+- `android-mirroring-linux-x64.tar.gz` (includes `android-mirroring`)
+- `android-mirroring-macos-arm64.tar.gz` (includes `android-mirroring`)
+- `android-mirroring-1.1.0.tgz` (npm tarball)
+
+---
+
 ## Prerequisites
 
 Before starting, ensure your system has:

@@ -66,7 +66,7 @@
   if (screenTitleLabel) screenTitleLabel.textContent = deviceId;
 
   const relayHost = window.location.hostname || "localhost";
-  const relayPort = window.location.port ? Number(window.location.port) : 8443;
+  const relayPort = window.location.port ? Number(window.location.port) : 8000;
   const isHttps = window.location.protocol === "https:";
   const relayHttp = `${isHttps ? "https:" : "http:"}//${relayHost}:${relayPort}`;
   const relayWs = `${isHttps ? "wss:" : "ws:"}//${relayHost}:${relayPort}`;

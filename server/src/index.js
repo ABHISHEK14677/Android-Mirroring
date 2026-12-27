@@ -11,7 +11,51 @@ const { mintPairingToken, verifyToken, isValidDeviceId, sanitizeTtl } = require(
 const pairing = require("./pairing");
 const controller = require("./control");
 
-const PORT = Number(process.env.PORT || 8443);
+function parseCliArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === "--host" || arg === "-H") && argv[i + 1]) {
+      opts.host = argv[++i];
+    } else if (arg.startsWith("--host=")) {
+      opts.host = arg.slice("--host=".length);
+    } else if ((arg === "--port" || arg === "-p") && argv[i + 1]) {
+      opts.port = argv[++i];
+    } else if (arg.startsWith("--port=")) {
+      opts.port = arg.slice("--port=".length);
+    } else if (arg === "--help" || arg === "-h") {
+      opts.help = true;
+    } else if (arg === "--version" || arg === "-v") {
+      opts.version = true;
+    }
+  }
+  return opts;
+}
+
+const cliArgs = parseCliArgs(process.argv.slice(2));
+if (cliArgs.help) {
+  console.log(`Android Mirroring CLI
+
+Usage:
+  android-mirroring [options]
+
+Options:
+  -H, --host <addr>   Host interface to bind (default: 0.0.0.0, env: HOST)
+  -p, --port <num>    Port to listen on (default: 8000, env: PORT)
+  -h, --help          Show this help message
+  -v, --version       Show version number
+`);
+  process.exit(0);
+}
+if (cliArgs.version) {
+  const pkg = require("../package.json");
+  console.log(pkg.version || "1.0.0");
+  process.exit(0);
+}
+
+const HOST = cliArgs.host || process.env.HOST || "0.0.0.0";
+const rawPort = Number(cliArgs.port || process.env.PORT || 8000);
+const PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 8000;
 const TTL = sanitizeTtl(process.env.TOKEN_TTL_SECONDS || 120);
 const STARTED_AT = Date.now();
 const SERIAL_RE = /^[a-zA-Z0-9._:\-]+$/;
@@ -101,11 +145,22 @@ function triggerUsbStream(deviceId) {
   return { serial, model: usb.model, token, payload, deviceId };
 }
 
+function isPrivateOrLocalHost(hostname) {
+  if (!hostname) return false;
+  const h = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const m172 = h.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return /^[a-zA-Z0-9._:\-]+$/.test(h);
+}
+
 function resolveWsHost(queryHost, reqHost) {
-  if (queryHost && queryHost !== "localhost" && /^[a-zA-Z0-9._:\-]+$/.test(queryHost)) {
+  if (queryHost && queryHost !== "localhost" && queryHost !== "127.0.0.1" && isPrivateOrLocalHost(queryHost.split(":")[0])) {
     return queryHost.includes(":") ? queryHost : `${queryHost}:${PORT}`;
   }
-  if (reqHost && !reqHost.startsWith("localhost") && !reqHost.startsWith("127.0.0.1") && /^[a-zA-Z0-9._:\-]+$/.test(reqHost)) {
+  if (reqHost && !reqHost.startsWith("localhost") && !reqHost.startsWith("127.0.0.1") && isPrivateOrLocalHost(reqHost.split(":")[0])) {
     return reqHost;
   }
   return `${getLocalLanIp()}:${PORT}`;
@@ -135,7 +190,23 @@ const MIME_TYPES = {
 const DASHBOARD_DIR = path.resolve(__dirname, "../../dashboard");
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // Allow CORS from localhost and local network IP addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const originHost = new URL(origin).hostname;
+      if (isPrivateOrLocalHost(originHost)) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+      } else {
+        res.setHeader("Access-Control-Allow-Origin", "*");
+      }
+    } catch {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -167,9 +238,12 @@ const server = http.createServer(async (req, res) => {
   if (pathname === "/api/info") {
     const lanIp = getLocalLanIp();
     return sendJson(res, 200, {
+      host: HOST,
       lanIp,
       port: PORT,
       ttl: TTL,
+      localUrl: `http://127.0.0.1:${PORT}`,
+      networkUrl: `http://${lanIp}:${PORT}`,
       wsHost: `${lanIp}:${PORT}`,
       publicWsUrl: process.env.PUBLIC_WS_URL || `ws://${lanIp}:${PORT}/ws`,
       uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
@@ -411,9 +485,13 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 const detectedLanIp = getLocalLanIp();
-server.listen(PORT, () => {
-  console.log(`Relay listening on :${PORT} (LAN IP: ${detectedLanIp})`);
-  console.log(`Pairing endpoint:   http://${detectedLanIp}:${PORT}/pair?d=device-01`);
-  console.log(`Health endpoint:    http://localhost:${PORT}/health`);
-  console.log(`Dashboard served:   http://localhost:${PORT}/`);
+server.listen(PORT, HOST, () => {
+  const localUrl = `http://127.0.0.1:${PORT}`;
+  const networkUrl = `http://${detectedLanIp}:${PORT}`;
+  console.log("Android Mirroring relay server started");
+  console.log(`  Binding:      ${HOST}:${PORT}`);
+  console.log(`  Local URL:    ${localUrl}`);
+  console.log(`  Network URL:  ${networkUrl}`);
+  console.log(`  Pairing API:  ${networkUrl}/pair?d=device-01`);
+  console.log(`  Health API:   ${localUrl}/health`);
 });
