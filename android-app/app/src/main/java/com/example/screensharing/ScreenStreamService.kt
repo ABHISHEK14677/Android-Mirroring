@@ -94,17 +94,30 @@ class ScreenStreamService : Service() {
             return START_NOT_STICKY
         }
 
+        // Android 14–16: MUST call startForeground(MEDIA_PROJECTION) immediately before any projection API
+        startAsForeground("Connecting…")
+
         // Release any previous capture session before starting a new one
         releaseCapture()
 
-        startAsForeground("Connecting…")
         isRunning = true
         lastWsUrl = wsUrl
         attemptedUsbFallback = false
         reconnectAttempts = 0
 
         val pm = getSystemService(MediaProjectionManager::class.java)
-        val proj = pm.getMediaProjection(resultCode, data)
+        val proj = try {
+            pm.getMediaProjection(resultCode, data)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "MediaProjection denied or foreground service type mismatch", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (proj == null) {
+            Log.e(TAG, "getMediaProjection returned null")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         projection = proj
         val bgHandler = backgroundHandler ?: Handler(Looper.getMainLooper())
         proj.registerCallback(object : MediaProjection.Callback() {
