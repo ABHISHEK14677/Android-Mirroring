@@ -591,7 +591,14 @@ wss.on("connection", (ws, req) => {
   const token = url.searchParams.get("t");
 
   const decoded = token ? verifyToken(token) : null;
+  const remoteIp = req.socket?.remoteAddress || "unknown";
   if (!isValidDeviceId(deviceId) || !token || !decoded || decoded.d !== deviceId || sessionStore.isTokenRevoked(decoded.jti)) {
+    const reason = !isValidDeviceId(deviceId) ? "invalid_device_id"
+      : !token ? "missing_token"
+      : !decoded ? "invalid_or_expired_token"
+      : decoded.d !== deviceId ? "device_id_mismatch"
+      : "token_revoked";
+    console.warn(`[!] ws rejected (${role || "none"} / ${deviceId || "none"} from ${remoteIp}): ${reason}`);
     ws.close(4001, "invalid, revoked, or expired token");
     return;
   }
@@ -602,7 +609,7 @@ wss.on("connection", (ws, req) => {
       return;
     }
     sessionStore.markDeviceStateByDeviceId(deviceId, "CONNECTED");
-    console.log(`[+] device connected: ${deviceId}`);
+    console.log(`[+] device connected: ${deviceId} (from ${remoteIp})`);
     pairing.forwardToViewers(deviceId, { type: "device-connected", deviceId, timestamp: Date.now() });
   } else if (role === "viewer") {
     if (!pairing.registerViewer(deviceId, ws)) {
