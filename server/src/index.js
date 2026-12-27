@@ -341,6 +341,12 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
+// Prevent ws from re-throwing server EADDRINUSE before server.on("error") handles port fallback
+wss.on("error", (err) => {
+  if (err && err.code !== "EADDRINUSE") {
+    console.warn("[ws server error]", err.message);
+  }
+});
 
 // WebSocket keep-alive heartbeat: prune dead sockets after ~30 seconds of silence
 const heartbeatInterval = setInterval(() => {
