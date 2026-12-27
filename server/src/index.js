@@ -1,26 +1,54 @@
 require("dotenv").config();
 const crypto = require("crypto");
 const http = require("http");
+const os = require("os");
 const path = require("path");
 const fs = require("fs");
+const { execFileSync } = require("child_process");
 const { WebSocketServer } = require("ws");
 const QRCode = require("qrcode");
-const { mintPairingToken, verifyToken } = require("./auth");
+const { mintPairingToken, verifyToken, isValidDeviceId, sanitizeTtl } = require("./auth");
 const pairing = require("./pairing");
+const controller = require("./control");
 
 const PORT = Number(process.env.PORT || 8443);
-const TTL = Number(process.env.TOKEN_TTL_SECONDS || 120);
-const PUBLIC_WS_URL = process.env.PUBLIC_WS_URL || `wss://localhost:${PORT}/ws`;
+const TTL = sanitizeTtl(process.env.TOKEN_TTL_SECONDS || 120);
+const STARTED_AT = Date.now();
+const SERIAL_RE = /^[a-zA-Z0-9._:\-]+$/;
 
-const { execSync } = require("child_process");
-const controller = require("./control");
+function getLocalLanIp() {
+  const envUrl = process.env.PUBLIC_WS_URL;
+  if (envUrl && !envUrl.includes("YOUR_COMPUTER_LAN_IP") && !envUrl.includes("localhost") && !envUrl.includes("127.0.0.1")) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.hostname) return parsed.hostname;
+    } catch (_) {}
+  }
+
+  const nets = os.networkInterfaces();
+  const candidates = [];
+  for (const [name, addrs] of Object.entries(nets)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === "IPv4" && !addr.internal) {
+        const lower = name.toLowerCase();
+        const priority = (lower.includes("wi-fi") || lower.includes("wifi") || lower.includes("wlan")) ? 0
+          : (lower.includes("ethernet") || lower.includes("eth") || lower.includes("en")) ? 1
+          : 2;
+        candidates.push({ ip: addr.address, priority });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates.length > 0 ? candidates[0].ip : "127.0.0.1";
+}
 
 function getAdbDevices() {
   try {
-    const out = execSync("adb devices -l", { encoding: "utf-8", timeout: 2500 });
+    const out = execFileSync("adb", ["devices", "-l"], { encoding: "utf-8", timeout: 2500 });
     const lines = out.split("\n")
       .map(l => l.trim())
-      .filter(l => l && !l.startsWith("List of") && l.includes("device"));
+      .filter(l => l && !l.startsWith("List of") && /\bdevice\b/.test(l) && !/\boffline\b|\bunauthorized\b/.test(l));
     return lines.map(line => {
       const parts = line.split(/\s+/);
       const serial = parts[0];
@@ -30,7 +58,7 @@ function getAdbDevices() {
         serial,
         isUsb,
         model: modelMatch ? modelMatch[1] : "Android",
-        raw: line
+        raw: line,
       };
     });
   } catch (_) {
@@ -39,32 +67,56 @@ function getAdbDevices() {
 }
 
 function triggerUsbStream(deviceId) {
+  if (!isValidDeviceId(deviceId)) {
+    throw new Error("Invalid deviceId format");
+  }
   const devices = getAdbDevices();
   const usb = devices.find(d => d.isUsb) || devices[0];
-  if (!usb) {
+  if (!usb || !SERIAL_RE.test(usb.serial)) {
     throw new Error("No ADB device found. Ensure USB debugging is enabled on your phone and the USB cable is plugged in.");
   }
   const serial = usb.serial;
-  // Reverse tunnel port 8443
+
   try {
-    execSync(`adb -s ${serial} reverse tcp:${PORT} tcp:${PORT}`, { timeout: 3000 });
+    execFileSync("adb", ["-s", serial, "reverse", `tcp:${PORT}`, `tcp:${PORT}`], { timeout: 3000 });
   } catch (e) {
     console.warn("[USB reverse warning]", e.message);
   }
 
   const token = mintPairingToken(deviceId, TTL);
-  const payload = `rsx://127.0.0.1:${PORT}?t=${token}&d=${deviceId}`;
+  const payload = `rsx://127.0.0.1:${PORT}?t=${token}&d=${encodeURIComponent(deviceId)}`;
 
-  // Launch app with USB payload directly to trigger streaming prompt
-  execSync(
-    `adb -s ${serial} shell am start -n com.example.screensharing/.MainActivity -f 0x10000000 --es "qr_url" "${payload}"`,
+  execFileSync(
+    "adb",
+    [
+      "-s", serial,
+      "shell", "am", "start",
+      "-n", "com.example.screensharing/.MainActivity",
+      "-f", "0x10000000",
+      "--es", "qr_url", payload,
+    ],
     { timeout: 4000 }
   );
 
-  // Note: We do NOT auto-click the dialog, so the user can choose whether to share
-  // "Entire screen" or "Share one app" directly on their device screen!
-
   return { serial, model: usb.model, token, payload, deviceId };
+}
+
+function resolveWsHost(queryHost, reqHost) {
+  if (queryHost && queryHost !== "localhost" && /^[a-zA-Z0-9._:\-]+$/.test(queryHost)) {
+    return queryHost.includes(":") ? queryHost : `${queryHost}:${PORT}`;
+  }
+  if (reqHost && !reqHost.startsWith("localhost") && !reqHost.startsWith("127.0.0.1") && /^[a-zA-Z0-9._:\-]+$/.test(reqHost)) {
+    return reqHost;
+  }
+  return `${getLocalLanIp()}:${PORT}`;
+}
+
+function sendJson(res, statusCode, data) {
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(data));
 }
 
 const MIME_TYPES = {
@@ -77,92 +129,121 @@ const MIME_TYPES = {
   ".jpeg": "image/jpeg",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
-  ".webp": "image/webp"
+  ".webp": "image/webp",
 };
 
 const DASHBOARD_DIR = path.resolve(__dirname, "../../dashboard");
 
 const server = http.createServer(async (req, res) => {
-  // CORS for dashboard
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
 
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     return res.end();
   }
 
+  let parsed;
+  try {
+    parsed = new URL(req.url || "/", "http://x");
+  } catch {
+    return sendJson(res, 400, { error: "Invalid request URL" });
+  }
+  const pathname = parsed.pathname;
+
+  // GET /health -> lightweight health check
+  if (pathname === "/health") {
+    return sendJson(res, 200, {
+      status: "ok",
+      uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
+      activeSessions: pairing.getSessionStats().length,
+    });
+  }
+
+  // GET /api/info -> server network info for dashboard auto-config
+  if (pathname === "/api/info") {
+    const lanIp = getLocalLanIp();
+    return sendJson(res, 200, {
+      lanIp,
+      port: PORT,
+      ttl: TTL,
+      wsHost: `${lanIp}:${PORT}`,
+      publicWsUrl: process.env.PUBLIC_WS_URL || `ws://${lanIp}:${PORT}/ws`,
+      uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
+      sessions: pairing.getSessionStats(),
+    });
+  }
+
+  // GET /api/sessions -> active session summary (no tokens leaked)
+  if (pathname === "/api/sessions") {
+    return sendJson(res, 200, { sessions: pairing.getSessionStats() });
+  }
+
   // GET /api/usb/status -> { connected, device, devices }
-  if (req.url?.startsWith("/api/usb/status")) {
+  if (pathname === "/api/usb/status") {
     try {
       const devices = getAdbDevices();
       const usb = devices.find(d => d.isUsb) || (devices.length > 0 ? devices[0] : null);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({
-        connected: !!usb,
+      return sendJson(res, 200, {
+        connected: Boolean(usb),
         device: usb || null,
-        devices
-      }));
+        devices,
+      });
     } catch (err) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ connected: false, error: err.message }));
+      return sendJson(res, 500, { connected: false, error: err.message });
     }
   }
 
   // GET or POST /api/usb/connect?d=device-01 -> Auto-connect via USB without scanning
-  if (req.url?.startsWith("/api/usb/connect")) {
+  if (pathname === "/api/usb/connect") {
     try {
-      const url = new URL(req.url, "http://x");
-      const deviceId = url.searchParams.get("d") || `device-${crypto.randomBytes(3).toString("hex")}`;
+      const rawId = parsed.searchParams.get("d");
+      const deviceId = rawId || `device-${crypto.randomBytes(3).toString("hex")}`;
+      if (!isValidDeviceId(deviceId)) {
+        return sendJson(res, 400, { success: false, error: "Invalid deviceId" });
+      }
       const result = triggerUsbStream(deviceId);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ success: true, ...result }));
+      return sendJson(res, 200, { success: true, ...result });
     } catch (err) {
       console.warn("[USB Auto-Connect error]", err.message);
-      res.writeHead(400, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ success: false, error: err.message }));
+      return sendJson(res, 400, { success: false, error: err.message });
     }
   }
 
-  // GET /pair?d=device-01&h=192.168.1.12  -> { url, qrDataUrl }
-  if (req.url?.startsWith("/pair")) {
+  // GET /pair?d=device-01&h=<host> -> { deviceId, token, payload, qrDataUrl, ttl, host }
+  if (pathname === "/pair") {
     try {
-      const url = new URL(req.url, "http://x");
-      const deviceId = url.searchParams.get("d") || `device-${crypto.randomBytes(3).toString("hex")}`;
-      const token = mintPairingToken(deviceId, TTL);
-      const queryHost = url.searchParams.get("h");
-      let wsHost;
-      if (queryHost && queryHost !== "localhost") {
-        wsHost = queryHost.includes(":") ? queryHost : `${queryHost}:${PORT}`;
-      } else if (req.headers.host && !req.headers.host.startsWith("localhost") && !req.headers.host.startsWith("127.0.0.1")) {
-        wsHost = req.headers.host;
-      } else {
-        wsHost = "192.168.1.12:8443";
+      const rawId = parsed.searchParams.get("d");
+      const deviceId = rawId || `device-${crypto.randomBytes(3).toString("hex")}`;
+      if (!isValidDeviceId(deviceId)) {
+        return sendJson(res, 400, { error: "Invalid deviceId. Use 1-64 alphanumeric, ., _, or - characters." });
       }
-      const payload = `rsx://${wsHost}?t=${token}&d=${deviceId}`;
+      const token = mintPairingToken(deviceId, TTL);
+      const wsHost = resolveWsHost(parsed.searchParams.get("h"), req.headers.host);
+      const payload = `rsx://${wsHost}?t=${token}&d=${encodeURIComponent(deviceId)}`;
       const qrDataUrl = await QRCode.toDataURL(payload, {
-        errorCorrectionLevel: "M", width: 560, margin: 2,
+        errorCorrectionLevel: "M",
+        width: 560,
+        margin: 2,
         color: { dark: "#000000", light: "#ffffff" },
       });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ deviceId, token, payload, qrDataUrl, ttl: TTL, host: wsHost }));
+      return sendJson(res, 200, { deviceId, token, payload, qrDataUrl, ttl: TTL, host: wsHost });
     } catch (err) {
       console.error("Pairing endpoint error:", err);
-      res.writeHead(500, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ error: "Failed to generate pairing token" }));
+      return sendJson(res, 500, { error: "Failed to generate pairing token" });
     }
   }
 
   // Static file serving from dashboard directory
   if (req.method === "GET" || req.method === "HEAD") {
     try {
-      const parsed = new URL(req.url, "http://x");
-      let reqPath = parsed.pathname;
-      if (reqPath === "/" || reqPath === "") reqPath = "/index.html";
-      const filePath = path.join(DASHBOARD_DIR, reqPath);
-      // prevent directory traversal outside DASHBOARD_DIR
-      if (filePath.startsWith(DASHBOARD_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      const reqPath = (pathname === "/" || pathname === "") ? "index.html" : pathname.replace(/^\/+/, "");
+      const filePath = path.resolve(DASHBOARD_DIR, reqPath);
+      const rel = path.relative(DASHBOARD_DIR, filePath);
+      if (!rel.startsWith("..") && !path.isAbsolute(rel) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
         const ext = path.extname(filePath).toLowerCase();
         const contentType = MIME_TYPES[ext] || "application/octet-stream";
         res.writeHead(200, { "Content-Type": contentType });
@@ -172,8 +253,8 @@ const server = http.createServer(async (req, res) => {
         fs.createReadStream(filePath).pipe(res);
         return;
       }
-    } catch (e) {
-      // ignore, fall through to 404
+    } catch (_) {
+      // fall through to 404
     }
   }
 
@@ -181,16 +262,16 @@ const server = http.createServer(async (req, res) => {
   res.end();
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
 
-// WebSocket keep-alive heartbeat: only prune connections after 30 seconds of total silence
+// WebSocket keep-alive heartbeat: prune dead sockets after ~30 seconds of silence
 const heartbeatInterval = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (ws.readyState !== 1) return;
     if (ws.isAlive === false) {
       ws.missedPings = (ws.missedPings || 0) + 1;
       if (ws.missedPings >= 3) {
-        console.log("[ws] terminating truly dead socket (30s inactivity)");
+        console.log("[ws] terminating dead socket (30s inactivity)");
         return ws.terminate();
       }
     } else {
@@ -211,13 +292,20 @@ wss.on("connection", (ws, req) => {
     ws.missedPings = 0;
   });
 
-  const url = new URL(req.url, "http://x");
+  let url;
+  try {
+    url = new URL(req.url || "/", "http://x");
+  } catch {
+    ws.close(4000, "invalid url");
+    return;
+  }
+
   const role = url.searchParams.get("role");
   const deviceId = url.searchParams.get("d");
   const token = url.searchParams.get("t");
 
   const decoded = token ? verifyToken(token) : null;
-  if (!deviceId || !token || !decoded || decoded.d !== deviceId) {
+  if (!isValidDeviceId(deviceId) || !token || !decoded || decoded.d !== deviceId) {
     ws.close(4001, "invalid or expired token");
     return;
   }
@@ -256,7 +344,6 @@ wss.on("connection", (ws, req) => {
           console.log(`[relay] ${deviceId}: forwarded frame #${frameCount} (delivered to ${delivered} viewer(s))`);
         }
       } else {
-        // Forward WebRTC signaling (offer/answer/candidate) or metadata to viewers
         try {
           const msg = JSON.parse(data.toString());
           pairing.forwardToViewers(deviceId, msg);
@@ -265,14 +352,15 @@ wss.on("connection", (ws, req) => {
     } else if (role === "viewer" && !isBinary) {
       try {
         const msg = JSON.parse(data.toString());
-        // Handle WebRTC signaling or viewer-to-device control
-        if (msg.type === "offer" || msg.type === "answer" || msg.type === "candidate" || msg.type?.startsWith("webrtc")) {
+        if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
+
+        if (msg.type === "offer" || msg.type === "answer" || msg.type === "candidate" || msg.type.startsWith("webrtc") || msg.type === "config") {
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "tap") {
-          controller.tap(msg.x, msg.y);
+          controller.tap(Number(msg.x), Number(msg.y));
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "swipe") {
-          controller.swipe(msg.x1, msg.y1, msg.x2, msg.y2, msg.duration || 250);
+          controller.swipe(Number(msg.x1), Number(msg.y1), Number(msg.x2), Number(msg.y2), Number(msg.duration || 250));
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "key") {
           controller.key(msg.key);
@@ -283,6 +371,13 @@ wss.on("connection", (ws, req) => {
         } else if (msg.type === "notifications") {
           controller.notifications();
           pairing.forwardToDevice(deviceId, msg);
+        } else if (msg.type === "collapse-notifications") {
+          controller.collapseNotifications();
+          pairing.forwardToDevice(deviceId, msg);
+        } else if (msg.type === "ping") {
+          try {
+            ws.send(JSON.stringify({ type: "pong", t: msg.t || Date.now() }));
+          } catch (_) {}
         }
       } catch (err) {
         console.error("Failed to parse viewer control msg:", err.message);
@@ -299,9 +394,26 @@ wss.on("connection", (ws, req) => {
   });
 });
 
+function shutdown(signal) {
+  console.log(`\n[server] Received ${signal}, shutting down gracefully...`);
+  clearInterval(heartbeatInterval);
+  controller.destroy();
+  wss.clients.forEach((ws) => {
+    try { ws.close(1001, "server shutting down"); } catch (_) {}
+  });
+  wss.close(() => {
+    server.close(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+const detectedLanIp = getLocalLanIp();
 server.listen(PORT, () => {
-  console.log(`Relay listening on :${PORT}`);
-  console.log(`Pairing endpoint:   http://localhost:${PORT}/pair?d=device-01`);
+  console.log(`Relay listening on :${PORT} (LAN IP: ${detectedLanIp})`);
+  console.log(`Pairing endpoint:   http://${detectedLanIp}:${PORT}/pair?d=device-01`);
+  console.log(`Health endpoint:    http://localhost:${PORT}/health`);
   console.log(`Dashboard served:   http://localhost:${PORT}/`);
 });
-

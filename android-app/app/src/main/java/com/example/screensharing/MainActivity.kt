@@ -1,9 +1,9 @@
 package com.example.screensharing
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +12,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -24,6 +25,29 @@ class MainActivity : AppCompatActivity() {
 
     private val projectionManager by lazy {
         getSystemService(MediaProjectionManager::class.java)
+    }
+
+    private val captureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val wsUrl = relayUrlInput.text.toString().trim()
+            if (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://")) {
+                Toast.makeText(this, "Scan a valid pairing QR or enter a ws:// / wss:// URL first", Toast.LENGTH_LONG).show()
+                statusText.text = "Invalid relay URL."
+                return@registerForActivityResult
+            }
+            val svc = Intent(this, ScreenStreamService::class.java).apply {
+                putExtra("resultCode", result.resultCode)
+                putExtra("data", result.data)
+                putExtra("wsUrl", wsUrl)
+            }
+            ContextCompat.startForegroundService(this, svc)
+            statusText.text = "Streaming…"
+            moveTaskToBack(true)
+        } else {
+            statusText.text = "Screen capture permission cancelled."
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,8 +66,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         startBtn.setOnClickListener {
+            val wsUrl = relayUrlInput.text.toString().trim()
+            if (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://")) {
+                Toast.makeText(this, "Scan a pairing QR or enter a valid relay URL first", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             requestNotificationPermissionIfNeeded()
-            startActivityForResult(getCaptureIntent(), REQ_CAPTURE)
+            captureLauncher.launch(getCaptureIntent())
         }
 
         stopBtn.setOnClickListener {
@@ -60,9 +89,15 @@ class MainActivity : AppCompatActivity() {
             startActivity(linkedInIntent)
         }
 
-        // If we arrived via QR scan results or intent
         val incomingUrl = intent.getStringExtra(QrScannerActivity.EXTRA_URL) ?: intent.getStringExtra("url")
         incomingUrl?.let { applyPayload(it) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ScreenStreamService.isRunning) {
+            statusText.text = "Streaming…"
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -74,7 +109,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun getCaptureIntent(): Intent {
         return if (Build.VERSION.SDK_INT >= 34) {
-            val config = android.media.projection.MediaProjectionConfig.createConfigForUserChoice()
+            val config = MediaProjectionConfig.createConfigForUserChoice()
             projectionManager.createScreenCaptureIntent(config)
         } else {
             projectionManager.createScreenCaptureIntent()
@@ -82,44 +117,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPayload(url: String) {
-        // expected: rsx://<host>?t=<token>&d=<deviceId>  or  ws://... / wss://...
-        val normalized = when {
-            url.startsWith("rsx://") -> url.replaceFirst("rsx://", "http://")
-            url.startsWith("ws://") -> url.replaceFirst("ws://", "http://")
-            url.startsWith("wss://") -> url.replaceFirst("wss://", "https://")
-            else -> url
-        }
-        val uri = Uri.parse(normalized)
-        val scheme = if (url.startsWith("wss://") || url.startsWith("https://")) "wss" else "ws"
-        val wsUrl = "$scheme://${uri.authority}/ws"
-        val token = uri.getQueryParameter("t") ?: ""
-        val deviceId = uri.getQueryParameter("d") ?: "device-01"
-
-        relayUrlInput.setText("$wsUrl?role=device&d=$deviceId&t=$token")
-        tokenInput.setText(token)
-        statusText.text = "Connecting…"
-
-        // Automated Instant Connection Flow: trigger capture consent dialog with user choice
-        requestNotificationPermissionIfNeeded()
-        startActivityForResult(getCaptureIntent(), REQ_CAPTURE)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
-            val wsUrl = relayUrlInput.text.toString().trim()
-            if (wsUrl.isEmpty()) {
-                Toast.makeText(this, "Scan a QR or enter relay URL first", Toast.LENGTH_LONG).show()
+        try {
+            val normalized = when {
+                url.startsWith("rsx://") -> url.replaceFirst("rsx://", "http://")
+                url.startsWith("ws://") -> url.replaceFirst("ws://", "http://")
+                url.startsWith("wss://") -> url.replaceFirst("wss://", "https://")
+                else -> url
+            }
+            val uri = Uri.parse(normalized)
+            val authority = uri.authority
+            if (authority.isNullOrBlank()) {
+                Toast.makeText(this, "Invalid pairing QR payload", Toast.LENGTH_LONG).show()
+                statusText.text = "Invalid QR payload."
                 return
             }
-            val svc = Intent(this, ScreenStreamService::class.java).apply {
-                putExtra("resultCode", resultCode)
-                putExtra("data", data)
-                putExtra("wsUrl", wsUrl)
+            val scheme = if (url.startsWith("wss://") || url.startsWith("https://")) "wss" else "ws"
+            val wsUrl = "$scheme://$authority/ws"
+            val token = uri.getQueryParameter("t") ?: ""
+            val deviceId = uri.getQueryParameter("d") ?: "device-01"
+
+            if (token.isBlank()) {
+                Toast.makeText(this, "QR code is missing a pairing token", Toast.LENGTH_LONG).show()
+                statusText.text = "Missing token."
+                return
             }
-            ContextCompat.startForegroundService(this, svc)
-            statusText.text = "Streaming…"
-            moveTaskToBack(true)
+
+            relayUrlInput.setText("$wsUrl?role=device&d=${Uri.encode(deviceId)}&t=${Uri.encode(token)}")
+            tokenInput.setText(token)
+            statusText.text = "Connecting…"
+
+            requestNotificationPermissionIfNeeded()
+            captureLauncher.launch(getCaptureIntent())
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to parse pairing URL", Toast.LENGTH_LONG).show()
+            statusText.text = "Invalid QR payload."
         }
     }
 
@@ -131,6 +162,4 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
     }
-
-    companion object { private const val REQ_CAPTURE = 1001 }
 }

@@ -1,6 +1,6 @@
-# Remote Screen QR
+# Android Mirroring
 
-**Remote Screen QR** is a low-latency, QR-paired Android screen sharing and remote monitoring solution. It enables an operator to initiate a live view session from a web browser dashboard and securely pair an Android device by scanning a dynamic QR code.
+**Android Mirroring** is a low-latency, QR-paired Android screen sharing and remote monitoring solution. It enables an operator to initiate a live view session from a web browser dashboard and securely pair an Android device by scanning a dynamic QR code.
 
 > ⚠️ **Authorized use only**: This software is intended for administering devices you own or have explicit authorization to support. Android `MediaProjection` always enforces on-device consent.
 
@@ -78,6 +78,40 @@ remote-screen-qr/
 │           └── res/                        # Layouts, themes, and string resources
 └── README.md
 ```
+
+---
+
+## Key Upgrades
+
+- **Automatic LAN IP Detection:** No more hardcoded IP addresses — the relay detects your primary IPv4 LAN interface automatically and exposes it via `/api/info`.
+- **Hardened Relay Security:** Ephemeral CSPRNG fallback when `JWT_SECRET` is unset, strict `deviceId` & ADB serial validation, shell-injection-safe `execFileSync` / ADB keyevent allowlisting, path-traversal-safe static file serving, and security headers.
+- **USB Auto-Connect & Wi-Fi QR Pairing:** Plug in over USB debugging for instant reverse-tunnel streaming without scanning, or scan the high-contrast QR over Wi-Fi.
+- **Upgraded Operator Dashboard:** Editable Device ID, Refresh QR & Copy Link buttons, live JPEG Quality selector (`30%`–`90%`), Notification Shade toggle, PNG Screenshot capture, standalone pop-out window with accurate aspect-ratio touch mapping, and automatic token refresh on expiry (`4001`).
+- **Modernized Android App:** Replaced deprecated `startActivityForResult` with `ActivityResultContracts`, added a **Stop** action directly in the foreground notification, runtime quality updates, exponential backoff reconnects, and safe resource cleanup.
+
+---
+
+## API Endpoints
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /health` | Lightweight health check (`status`, `uptimeSeconds`, `activeSessions`) |
+| `GET /api/info` | Detected LAN IP, port, token TTL, `wsHost`, and active session summary |
+| `GET /api/sessions` | Active session summary without exposing tokens |
+| `GET /pair?d=<deviceId>&h=<host>` | Mints a short-lived HS256 JWT and returns QR data URL + payload |
+| `GET /api/usb/status` | Checks attached ADB devices for USB auto-connect |
+| `GET /api/usb/connect?d=<deviceId>` | Sets up `adb reverse` and launches the Android app directly |
+
+### Keyboard Shortcuts (Dashboard)
+
+| Key | Action |
+| :--- | :--- |
+| `Esc` | Android Back |
+| `Home` | Android Home |
+| `F` | Toggle Fullscreen |
+| `Q` | Toggle QR Overlay |
+| `S` | Save Screenshot (PNG) |
+| `R` | Refresh Pairing QR (when offline) |
 
 ---
 
@@ -186,11 +220,11 @@ Because the physical Android phone will connect to your relay over the network, 
 
 ### Step 5: Pair and Stream the Screen
 
-1. Open **Remote Screen QR** on your Android device.
+1. Open **Android Mirroring** on your Android device.
 2. Tap **"Scan QR"** and point the camera at the QR code displayed on the Operator Dashboard.
 3. The WebSocket URL and pairing token will automatically populate.
 4. Tap **"Start Streaming"**.
-5. Grant the on-screen **MediaProjection** system consent prompt (*"Start recording or casting with Remote Screen QR?"*).
+5. Grant the on-screen **MediaProjection** system consent prompt (*"Start recording or casting with Android Mirroring?"*).
 6. The dashboard canvas will immediately start rendering the live screen of your Android device!
 7. To finish the session, tap **"Stop"** in the mobile app or click **"Disconnect"** in the dashboard.
 

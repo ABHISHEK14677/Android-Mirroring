@@ -3,6 +3,7 @@ package com.example.screensharing
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -28,19 +29,25 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 class ScreenStreamService : Service() {
 
-    private lateinit var projection: MediaProjection
-    private lateinit var virtualDisplay: VirtualDisplay
-    private lateinit var imageReader: ImageReader
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
     private var webSocket: WebSocket? = null
     private var handlerThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
-    private var streaming = false
-    private var isEncoding = false
+
+    @Volatile private var streaming = false
+    @Volatile private var isEncoding = false
+    @Volatile private var jpegQuality = 50
+    private var attemptedUsbFallback = false
+    private var reconnectAttempts = 0
+
     private var reusableFullBitmap: Bitmap? = null
     private var reusableCroppedBitmap: Bitmap? = null
     private var reusableCanvas: Canvas? = null
@@ -67,25 +74,48 @@ class ScreenStreamService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) return START_NOT_STICKY
-        startAsForeground()
+        if (intent.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         val resultCode = intent.getIntExtra("resultCode", -1)
-        @Suppress("DEPRECATION") val data = intent.getParcelableExtra<Intent>("data")!!
-        val wsUrl = intent.getStringExtra("wsUrl")!!
+        val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra("data", Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra("data")
+        }
+        val wsUrl = intent.getStringExtra("wsUrl")
+
+        if (data == null || wsUrl.isNullOrBlank() || (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://"))) {
+            Log.e(TAG, "Invalid service start intent: missing projection data or wsUrl")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Release any previous capture session before starting a new one
+        releaseCapture()
+
+        startAsForeground("Connecting…")
+        isRunning = true
         lastWsUrl = wsUrl
+        attemptedUsbFallback = false
+        reconnectAttempts = 0
 
         val pm = getSystemService(MediaProjectionManager::class.java)
-        projection = pm.getMediaProjection(resultCode, data)
+        val proj = pm.getMediaProjection(resultCode, data)
+        projection = proj
         val bgHandler = backgroundHandler ?: Handler(Looper.getMainLooper())
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { 
+        proj.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
                 Log.d(TAG, "MediaProjection stopped")
-                stopSelf() 
+                stopSelf()
             }
         }, bgHandler)
 
         val metrics = resources.displayMetrics
-        // 544 width aligns with 64-byte row stride boundary, eliminating Canvas draw allocations
+        // 544 width aligns with 64-byte row stride boundary, minimizing row padding copies
         val targetWidth = 544
         val targetHeight = ((targetWidth.toFloat() / metrics.widthPixels) * metrics.heightPixels).toInt()
         val streamWidth = targetWidth
@@ -94,46 +124,48 @@ class ScreenStreamService : Service() {
 
         Log.d(TAG, "Screen resolution: ${metrics.widthPixels}x${metrics.heightPixels}, stream resolution: ${streamWidth}x${streamHeight}")
 
-        imageReader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 3)
-        // Request full 120 FPS refresh rate on the capture surface
+        val reader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 3)
+        imageReader = reader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            imageReader.surface.setFrameRate(120.0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
+            reader.surface.setFrameRate(
+                120.0f,
+                android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                android.view.Surface.CHANGE_FRAME_RATE_ALWAYS
+            )
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            imageReader.surface.setFrameRate(120.0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            reader.surface.setFrameRate(120.0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
         }
 
-        virtualDisplay = projection.createVirtualDisplay(
+        virtualDisplay = proj.createVirtualDisplay(
             "RemoteScreenQR", streamWidth, streamHeight, streamDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.surface, null, bgHandler
+            reader.surface, null, bgHandler
         )
-
-        connectWebSocket(wsUrl)
 
         val isUsb = wsUrl.contains("127.0.0.1") || wsUrl.contains("localhost")
         val maxBacklogBytes = if (isUsb) 128 * 1024 else 48 * 1024
-        val jpegQuality = if (isUsb) 30 else 35
+        jpegQuality = if (isUsb) 50 else 35
 
-        imageReader.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            if (!streaming || isEncoding || webSocket == null) {
+        connectWebSocket(wsUrl)
+
+        reader.setOnImageAvailableListener({ r ->
+            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val ws = webSocket
+            if (!streaming || isEncoding || ws == null) {
                 image.close()
                 return@setOnImageAvailableListener
             }
-            // Ultra-low latency: drop frame if socket backlog exceeds headroom
-            val queued = webSocket?.queueSize() ?: 0
-            if (queued > maxBacklogBytes) {
+            if (ws.queueSize() > maxBacklogBytes) {
                 image.close()
                 return@setOnImageAvailableListener
             }
             isEncoding = true
             try {
-                // Quality 30 over USB: ~1.8ms Skia encode time, ~14 KB per frame, enabling full 120 FPS
                 val jpeg = imageToJpeg(image, jpegQuality)
-                webSocket?.send(jpeg.toByteString())
+                ws.send(jpeg.toByteString())
                 frameCounter++
                 if (frameCounter % 300 == 1) {
-                    Log.d(TAG, "Sent frame #$frameCounter (${jpeg.size / 1024} KB)")
+                    Log.d(TAG, "Sent frame #$frameCounter (${jpeg.size / 1024} KB, q=$jpegQuality)")
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "frame encode failed", e)
@@ -143,7 +175,7 @@ class ScreenStreamService : Service() {
             }
         }, bgHandler)
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun connectWebSocket(url: String) {
@@ -155,25 +187,41 @@ class ScreenStreamService : Service() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 Log.d(TAG, "WebSocket connected! Streaming started.")
                 streaming = true
-                updateNotification("Streaming…")
+                reconnectAttempts = 0
+                updateNotification("Screen sharing active")
             }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                try {
+                    val json = JSONObject(text)
+                    if (json.optString("type") == "config" && json.has("quality")) {
+                        val q = json.optInt("quality", jpegQuality)
+                        jpegQuality = q.coerceIn(20, 95)
+                        Log.d(TAG, "Updated JPEG quality to $jpegQuality")
+                    }
+                } catch (_: Exception) {}
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 streaming = false
                 Log.e(TAG, "WS failure: ${t.message}", t)
                 if (isDestroyed) return
-                // Fallback: if LAN IP fails (e.g., Wi-Fi turned off), retry via USB reverse tunnel (127.0.0.1:8443)
-                if (!url.contains("127.0.0.1") && !url.contains("localhost")) {
+                // One-time fallback: if LAN IP fails, try USB reverse tunnel (127.0.0.1:8443)
+                if (!attemptedUsbFallback && !url.contains("127.0.0.1") && !url.contains("localhost")) {
+                    attemptedUsbFallback = true
                     val fallbackUrl = url.replaceFirst(Regex("://[^/]+"), "://127.0.0.1:8443")
-                    Log.d(TAG, "LAN connection failed. Retrying via USB reverse tunnel: $fallbackUrl")
+                    Log.d(TAG, "LAN connection failed. Retrying once via USB reverse tunnel: $fallbackUrl")
                     connectWebSocket(fallbackUrl)
                     return
                 }
                 scheduleReconnect()
             }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "WS closed: $code $reason")
                 streaming = false
-                if (!isDestroyed && code != 1000) {
+                // Do not retry on normal close (1000) or invalid/expired token (4001)
+                if (!isDestroyed && code != 1000 && code != 4001) {
                     scheduleReconnect()
                 }
             }
@@ -183,16 +231,19 @@ class ScreenStreamService : Service() {
     private fun scheduleReconnect() {
         if (isDestroyed || lastWsUrl.isEmpty()) return
         reconnectRunnable?.let { reconnectHandler.removeCallbacks(it) }
+        val delayMs = (1500L shl reconnectAttempts.coerceAtMost(3)).coerceAtMost(15000L)
+        reconnectAttempts++
+        updateNotification("Reconnecting in ${delayMs / 1000}s…")
         reconnectRunnable = Runnable {
             if (!isDestroyed && !streaming) {
-                Log.d(TAG, "Auto-reconnecting to stream: $lastWsUrl")
+                Log.d(TAG, "Auto-reconnecting to stream (attempt $reconnectAttempts): $lastWsUrl")
                 connectWebSocket(lastWsUrl)
             }
         }
-        reconnectHandler.postDelayed(reconnectRunnable!!, 1500)
+        reconnectHandler.postDelayed(reconnectRunnable!!, delayMs)
     }
 
-    /** Convert RGBA_8888 Image -> JPEG bytes with zero allocations per frame */
+    /** Convert RGBA_8888 Image -> JPEG bytes with reusable buffers */
     private fun imageToJpeg(image: Image, quality: Int): ByteArray {
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -236,45 +287,66 @@ class ScreenStreamService : Service() {
         return reusableOutStream.toByteArray()
     }
 
-    private fun startAsForeground() {
-        val channelId = "stream_channel"
+    private fun buildNotification(text: String): Notification {
+        val stopIntent = Intent(this, ScreenStreamService::class.java).apply { action = ACTION_STOP }
+        val stopPendingIntent = PendingIntent.getService(
+            this, 0, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle("Android Mirroring")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPendingIntent)
+            .build()
+    }
+
+    private fun startAsForeground(statusText: String) {
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(channelId, "Screen Streaming", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Screen Streaming", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        val notif: Notification =
-            if (Build.VERSION.SDK_INT >= 26) {
-                Notification.Builder(this, channelId)
-                    .setContentTitle("Remote Screen QR")
-                    .setContentText("Screen sharing active")
-                    .setSmallIcon(android.R.drawable.ic_menu_view)
-                    .setOngoing(true)
-                    .build()
-            } else {
-                Notification.Builder(this)
-                    .setContentTitle("Remote Screen QR")
-                    .setContentText("Screen sharing active")
-                    .setSmallIcon(android.R.drawable.ic_menu_view)
-                    .build()
-            }
+        val notif = buildNotification(statusText)
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
-            startForeground(1, notif)
+            startForeground(NOTIF_ID, notif)
         }
     }
 
-    private fun updateNotification(text: String) { /* optionally re-post notification */ }
+    private fun updateNotification(text: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildNotification(text))
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseCapture() {
+        streaming = false
+        try { webSocket?.close(1000, "restarting") } catch (_: Exception) {}
+        webSocket = null
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
+        try { imageReader?.close() } catch (_: Exception) {}
+        imageReader = null
+        try { projection?.stop() } catch (_: Exception) {}
+        projection = null
+    }
 
     override fun onDestroy() {
         isDestroyed = true
-        streaming = false
+        isRunning = false
         reconnectRunnable?.let { reconnectHandler.removeCallbacks(it) }
-        webSocket?.close(1000, "service stopped")
-        try { if (::virtualDisplay.isInitialized) virtualDisplay.release() } catch (_: Exception) {}
-        try { if (::imageReader.isInitialized) imageReader.close() } catch (_: Exception) {}
-        try { if (::projection.isInitialized) projection.stop() } catch (_: Exception) {}
+        releaseCapture()
         reusableFullBitmap?.recycle()
         reusableFullBitmap = null
         reusableCroppedBitmap?.recycle()
@@ -284,11 +356,22 @@ class ScreenStreamService : Service() {
         dstRect = null
         reusableOutStream.reset()
         handlerThread?.quitSafely()
+        okHttp.dispatcher.executorService.shutdown()
+        okHttp.connectionPool.evictAll()
         Log.d(TAG, "ScreenStreamService destroyed")
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    companion object { private const val TAG = "ScreenStreamService" }
+    companion object {
+        private const val TAG = "ScreenStreamService"
+        private const val CHANNEL_ID = "stream_channel"
+        private const val NOTIF_ID = 1
+        const val ACTION_STOP = "com.example.screensharing.ACTION_STOP"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+    }
 }

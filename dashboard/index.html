@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Remote Screen QR — Live Stream & Remote Access</title>
+  <title>Android Mirroring — Live Stream & Remote Access</title>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
 
@@ -457,7 +457,7 @@
         <span class="mono" id="ttlCountdown" style="color:var(--text-muted); font-size:0.85rem;">120s</span>
       </div>
 
-      <h1 style="margin-bottom:0.2em;">Remote Screen</h1>
+      <h1 style="margin-bottom:0.2em;">Android Mirroring</h1>
       <p class="muted" style="margin-bottom:1em;">Instant low-latency screen mirror & remote access</p>
 
       <!-- Host / Transport Selection (Wi-Fi vs USB Reverse) -->
@@ -484,14 +484,20 @@
         <div style="color:#000; font-weight:600; font-size:0.85rem;">Generating QR…</div>
       </div>
 
-      <p id="qrHelpTitle" style="font-weight:600; margin-bottom:4px;">Scan with Remote Screen App</p>
+      <p id="qrHelpTitle" style="font-weight:600; margin-bottom:4px;">Scan with Android Mirroring App</p>
       <p id="qrHelpSubtitle" class="muted" style="font-size:0.85rem; margin-bottom:16px;">
         Or plug in USB cable with USB Debugging for instant auto-connect
       </p>
 
+      <div style="display:flex; gap:8px; width:100%; margin-bottom:10px; align-items:center;">
+        <input id="deviceIdInput" value="device-01" placeholder="Device ID (e.g. device-01)" aria-label="Device ID" style="min-height:38px; padding:6px 10px; font-size:0.85rem; font-family:'JetBrains Mono', monospace;" />
+        <button id="btnRefreshQr" class="btn btn-secondary" title="Generate new pairing QR (R)" style="min-height:38px; padding:6px 12px; font-size:0.8rem; white-space:nowrap;">↻ Refresh</button>
+        <button id="btnCopyPairUrl" class="btn btn-secondary" title="Copy pairing link" style="min-height:38px; padding:6px 12px; font-size:0.8rem; white-space:nowrap;">⧉ Copy</button>
+      </div>
+
       <div style="display:flex; justify-content:space-between; width:100%; font-size:0.85rem; color:var(--text-muted);">
         <span>Target: <strong class="mono" id="deviceTag" style="color:var(--text);">device-01</strong></span>
-        <span>Port: <strong class="mono" style="color:var(--text);">8443</strong></span>
+        <span>Host: <strong class="mono" id="hostTag" style="color:var(--text);">auto</strong></span>
       </div>
     </div>
   </div>
@@ -548,7 +554,17 @@
         <button class="btn nav-btn" id="navHomeBtn" title="Home">○ Home</button>
         <button class="btn nav-btn" id="navRecentsBtn" title="Recent Apps">□ Recents</button>
         <button class="btn nav-btn" id="navPowerBtn" title="Power / Screen Wake">⏻ Power</button>
+        <button class="btn nav-btn" id="navNotifBtn" title="Expand Notifications">▾ Shade</button>
+        <button class="btn nav-btn" id="btnScreenshot" title="Save screenshot (S)">📷 Shot</button>
       </div>
+
+      <!-- Stream Quality Control -->
+      <select id="qualitySelect" title="Stream JPEG Quality" aria-label="Stream JPEG Quality" style="width:auto; min-height:38px; padding:4px 8px; font-size:0.8rem; border-radius:0px !important;">
+        <option value="30">Speed (30%)</option>
+        <option value="50" selected>Balanced (50%)</option>
+        <option value="75">Crisp (75%)</option>
+        <option value="90">Max (90%)</option>
+      </select>
 
       <!-- Quick Remote Typing -->
       <div class="quick-type-box">

@@ -5,6 +5,7 @@ let qrInstance = null;
 function buildQr(targetContainer, data, fallbackDataUrl = null) {
   if (!targetContainer) return;
   targetContainer.innerHTML = "";
+  qrInstance = null;
 
   if (window.QRCodeStyling) {
     try {
@@ -12,26 +13,26 @@ function buildQr(targetContainer, data, fallbackDataUrl = null) {
         width: 260,
         height: 260,
         data: data,
-        qrOptions: { errorCorrectionLevel: "M" }, // Level M is optimal: high error tolerance with clean large modules
+        qrOptions: { errorCorrectionLevel: "M" },
         dotsOptions: {
-          color: "#000000", // Pure black for 100% camera sensor contrast
-          type: "square"
+          color: "#000000",
+          type: "square",
         },
         cornersSquareOptions: {
-          color: "#000000", // Standard high-contrast black finder pattern
-          type: "square"
+          color: "#000000",
+          type: "square",
         },
         cornersDotOptions: {
-          color: "#000000", // Standard high-contrast black center
-          type: "square"
+          color: "#000000",
+          type: "square",
         },
         backgroundOptions: {
-          color: "#ffffff" // Pure white background
+          color: "#ffffff",
         },
         imageOptions: {
-          margin: 12, // Clean quiet zone around all 4 borders
-          crossOrigin: "anonymous"
-        }
+          margin: 12,
+          crossOrigin: "anonymous",
+        },
       });
       qrInstance.append(targetContainer);
       return;
@@ -53,7 +54,7 @@ function buildQr(targetContainer, data, fallbackDataUrl = null) {
 }
 
 function qrPayload(host, token, deviceId) {
-  return `rsx://${host}?t=${token}&d=${deviceId}`;
+  return `rsx://${host}?t=${encodeURIComponent(token)}&d=${encodeURIComponent(deviceId)}`;
 }
 
 window.QrGen = { buildQr, qrPayload };

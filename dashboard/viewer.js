@@ -1,5 +1,5 @@
 /**
- * Remote Screen QR — Ultra-Low Latency Display & WebRTC Engine
+ * Android Mirroring — Ultra-Low Latency Display & WebRTC Engine
  * Executive Theme (Inter / JetBrains Mono) with Separate Pop-Up Screen (Perfect Square Corners)
  */
 
@@ -37,6 +37,14 @@
   const navHomeBtn = document.getElementById("navHomeBtn");
   const navRecentsBtn = document.getElementById("navRecentsBtn");
   const navPowerBtn = document.getElementById("navPowerBtn");
+  const navNotifBtn = document.getElementById("navNotifBtn");
+  const btnScreenshot = document.getElementById("btnScreenshot");
+  const qualitySelect = document.getElementById("qualitySelect");
+
+  const deviceIdInput = document.getElementById("deviceIdInput");
+  const btnRefreshQr = document.getElementById("btnRefreshQr");
+  const btnCopyPairUrl = document.getElementById("btnCopyPairUrl");
+  const hostTag = document.getElementById("hostTag");
 
   const quickTypeInput = document.getElementById("quickTypeInput");
   const quickSendBtn = document.getElementById("quickSendBtn");
@@ -52,8 +60,9 @@
 
   // ---------- Environment & Parameters ----------
   const urlParams = new URLSearchParams(window.location.search);
-  const deviceId = urlParams.get("d") || "device-01";
+  let deviceId = (urlParams.get("d") || "device-01").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64) || "device-01";
   if (deviceTag) deviceTag.textContent = deviceId;
+  if (deviceIdInput) deviceIdInput.value = deviceId;
   if (screenTitleLabel) screenTitleLabel.textContent = deviceId;
 
   const relayHost = window.location.hostname || "localhost";
@@ -62,7 +71,10 @@
   const relayHttp = `${isHttps ? "https:" : "http:"}//${relayHost}:${relayPort}`;
   const relayWs = `${isHttps ? "wss:" : "ws:"}//${relayHost}:${relayPort}`;
 
-  let selectedHost = (relayHost && relayHost !== "localhost" && relayHost !== "127.0.0.1") ? relayHost : "192.168.1.12";
+  let detectedLanHost = (relayHost && relayHost !== "localhost" && relayHost !== "127.0.0.1") ? relayHost : null;
+  let selectedHost = detectedLanHost || "";
+  let lastPairingPayload = "";
+  let notifExpanded = false;
 
   // ---------- Canvas Setup (desynchronized: front-buffer low-latency) ----------
   const ctx = screenCanvas.getContext("2d", {
@@ -220,14 +232,49 @@
   // Host Selection
   btnHostLan?.addEventListener("click", () => {
     manualLanSelected = true;
-    selectedHost = "192.168.1.12";
+    selectedHost = detectedLanHost || "";
     btnHostLan.classList.add("active");
     btnHostUsb?.classList.remove("active");
     if (usbAutoCard) usbAutoCard.style.display = "none";
     if (qrContainer) qrContainer.style.display = "flex";
-    if (qrHelpTitle) qrHelpTitle.textContent = "Scan with Remote Screen App";
+    if (qrHelpTitle) qrHelpTitle.textContent = "Scan with Android Mirroring App";
     if (qrHelpSubtitle) qrHelpSubtitle.textContent = "Direct stream connects automatically into separate pop-up screen";
     initInstantPairing(selectedHost);
+  });
+
+  // Refresh QR / Device ID controls
+  function applyDeviceIdAndRefresh() {
+    const raw = (deviceIdInput?.value || "").trim().replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 64);
+    if (!raw) {
+      showToast("Enter a valid Device ID (letters, numbers, ., _, -)", 2200);
+      return;
+    }
+    deviceId = raw;
+    if (deviceIdInput) deviceIdInput.value = deviceId;
+    if (deviceTag) deviceTag.textContent = deviceId;
+    if (screenTitleLabel) screenTitleLabel.textContent = deviceId;
+    initInstantPairing(selectedHost);
+    showToast(`Pairing QR refreshed for ${deviceId}`, 1600);
+  }
+  btnRefreshQr?.addEventListener("click", applyDeviceIdAndRefresh);
+  deviceIdInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyDeviceIdAndRefresh();
+    }
+  });
+
+  btnCopyPairUrl?.addEventListener("click", async () => {
+    if (!lastPairingPayload) {
+      showToast("No pairing link ready yet", 1800);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(lastPairingPayload);
+      showToast("Pairing link copied to clipboard", 1800);
+    } catch {
+      showToast("Copy failed — select from QR instead", 2200);
+    }
   });
 
   btnHostUsb?.addEventListener("click", () => {
@@ -250,9 +297,18 @@
       pulseDot.style.boxShadow = "0 0 8px var(--warning)";
       qrBadgeText.textContent = "Minting Session…";
 
-      const res = await fetch(`${relayHttp}/pair?d=${encodeURIComponent(deviceId)}&h=${encodeURIComponent(targetHost)}&_=${Date.now()}`);
+      const hostParam = targetHost ? `&h=${encodeURIComponent(targetHost)}` : "";
+      const res = await fetch(`${relayHttp}/pair?d=${encodeURIComponent(deviceId)}${hostParam}&_=${Date.now()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+
+      lastPairingPayload = data.payload || "";
+      if (data.host) {
+        if (!detectedLanHost && !data.host.startsWith("127.0.0.1")) {
+          detectedLanHost = data.host.split(":")[0];
+        }
+        if (hostTag) hostTag.textContent = data.host;
+      }
 
       ttlSecondsLeft = Number(data.ttl || 120);
       ttlCountdown.textContent = `${ttlSecondsLeft}s`;
@@ -579,6 +635,15 @@
       if (ws !== socket && ws !== null) return; // superseded
       console.log("[WS] Viewer disconnected, code:", ev.code);
       clearTimeout(reconnectTimer);
+      if (ev.code === 4001) {
+        // Token expired or invalid -> mint a fresh pairing token automatically
+        currentToken = null;
+        if (!isStreamActive) {
+          showToast("Pairing token expired — refreshing QR…", 2000);
+        }
+        reconnectTimer = setTimeout(() => initInstantPairing(selectedHost), 1000);
+        return;
+      }
       if (isStreamActive) {
         showToast("Reconnecting stream…", 1500);
       }
@@ -704,6 +769,45 @@
   navHomeBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "HOME" }));
   navRecentsBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "RECENTS" }));
   navPowerBtn?.addEventListener("click", () => sendCommand({ type: "key", key: "POWER" }));
+  navNotifBtn?.addEventListener("click", () => {
+    notifExpanded = !notifExpanded;
+    sendCommand({ type: notifExpanded ? "notifications" : "collapse-notifications" });
+    navNotifBtn.textContent = notifExpanded ? "▴ Close" : "▾ Shade";
+  });
+
+  // Stream Quality selector
+  qualitySelect?.addEventListener("change", () => {
+    const q = Number(qualitySelect.value);
+    if (Number.isFinite(q) && q >= 20 && q <= 95) {
+      sendCommand({ type: "config", quality: q });
+      showToast(`Stream quality set to ${q}%`, 1500);
+    }
+  });
+
+  // Screenshot capture
+  function captureScreenshot() {
+    try {
+      const snapCanvas = document.createElement("canvas");
+      if (activeMode === "webrtc" && remoteVideo.videoWidth > 0) {
+        snapCanvas.width = remoteVideo.videoWidth;
+        snapCanvas.height = remoteVideo.videoHeight;
+        snapCanvas.getContext("2d").drawImage(remoteVideo, 0, 0);
+      } else {
+        snapCanvas.width = screenCanvas.width;
+        snapCanvas.height = screenCanvas.height;
+        snapCanvas.getContext("2d").drawImage(screenCanvas, 0, 0);
+      }
+      const link = document.createElement("a");
+      const ts = new Date().toISOString().replace(/[:.]/g, "-");
+      link.download = `${deviceId}-${ts}.png`;
+      link.href = snapCanvas.toDataURL("image/png");
+      link.click();
+      showToast("Screenshot saved", 1600);
+    } catch (err) {
+      showToast("Screenshot failed", 1800);
+    }
+  }
+  btnScreenshot?.addEventListener("click", captureScreenshot);
 
   // Quick Typing
   function sendQuickText() {
@@ -724,7 +828,7 @@
 
   // Physical Keyboard Shortcuts
   window.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
 
     if (e.key === "Escape") {
       e.preventDefault();
@@ -736,13 +840,32 @@
       toggleQrOverlay();
     } else if (e.key === "f" || e.key === "F") {
       toggleFullscreen();
+    } else if (e.key === "s" || e.key === "S") {
+      if (isStreamActive) captureScreenshot();
+    } else if (e.key === "r" || e.key === "R") {
+      if (!isStreamActive) initInstantPairing(selectedHost);
     }
   });
 
   // ---------- Initialize Immediately on Page Load ----------
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => initInstantPairing(selectedHost));
-  } else {
+  async function bootstrap() {
+    try {
+      const infoRes = await fetch(`${relayHttp}/api/info?_=${Date.now()}`);
+      if (infoRes.ok) {
+        const info = await infoRes.json();
+        if (info.lanIp && info.lanIp !== "127.0.0.1") {
+          detectedLanHost = info.lanIp;
+          if (!selectedHost) selectedHost = detectedLanHost;
+        }
+        if (hostTag && info.wsHost) hostTag.textContent = info.wsHost;
+      }
+    } catch (_) {}
     initInstantPairing(selectedHost);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap);
+  } else {
+    bootstrap();
   }
 })();

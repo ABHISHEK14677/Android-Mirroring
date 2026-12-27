@@ -1,9 +1,12 @@
-/** Session pairing registry: one device + one viewer per deviceId. */
-const sessions = new Map(); // deviceId -> { device: ws|null, viewers: Set }
+/** Session pairing registry: one active device + up to 8 concurrent viewers per deviceId. */
+const MAX_VIEWERS_PER_SESSION = 8;
+const MAX_BUFFER_BYTES = 256 * 1024; // 256 KB headroom avoids socket backlog under bursts
+
+const sessions = new Map(); // deviceId -> { device: ws|null, viewers: Set<ws>, createdAt: number }
 
 function getSession(deviceId) {
   if (!sessions.has(deviceId)) {
-    sessions.set(deviceId, { device: null, viewers: new Set() });
+    sessions.set(deviceId, { device: null, viewers: new Set(), createdAt: Date.now() });
   }
   return sessions.get(deviceId);
 }
@@ -26,7 +29,7 @@ function registerViewer(deviceId, ws) {
     }
   }
   // Allow multiple concurrent viewers (e.g. main tab + pop-up window)
-  if (s.viewers.size >= 8) {
+  while (s.viewers.size >= MAX_VIEWERS_PER_SESSION) {
     const oldest = s.viewers.values().next().value;
     try { oldest.close(4003, "viewer pool full"); } catch (_) {}
     s.viewers.delete(oldest);
@@ -48,10 +51,11 @@ function forward(deviceId, data) {
   if (!s || s.viewers.size === 0) return 0;
   let sent = 0;
   for (const v of s.viewers) {
-    // Zero-lag high-throughput delivery (256 KB allows smooth 120 FPS bursts without socket backlog)
-    if (v.readyState === 1 && v.bufferedAmount < 256 * 1024) {
-      v.send(data);
-      sent++;
+    if (v.readyState === 1 && v.bufferedAmount < MAX_BUFFER_BYTES) {
+      try {
+        v.send(data);
+        sent++;
+      } catch (_) {}
     }
   }
   return sent;
@@ -74,12 +78,40 @@ function forwardToViewers(deviceId, data) {
   let sent = 0;
   const payload = typeof data === "string" ? data : JSON.stringify(data);
   for (const v of s.viewers) {
-    if (v.readyState === 1 && v.bufferedAmount < 256 * 1024) {
-      v.send(payload);
-      sent++;
+    if (v.readyState === 1 && v.bufferedAmount < MAX_BUFFER_BYTES) {
+      try {
+        v.send(payload);
+        sent++;
+      } catch (_) {}
     }
   }
   return sent;
+}
+
+function getSessionStats() {
+  const list = [];
+  for (const [deviceId, s] of sessions.entries()) {
+    list.push({
+      deviceId,
+      deviceConnected: Boolean(s.device && s.device.readyState === 1),
+      viewerCount: s.viewers.size,
+      createdAt: s.createdAt,
+    });
+  }
+  return list;
+}
+
+function closeSession(deviceId, code = 1000, reason = "session closed") {
+  const s = sessions.get(deviceId);
+  if (!s) return false;
+  if (s.device) {
+    try { s.device.close(code, reason); } catch (_) {}
+  }
+  for (const v of s.viewers) {
+    try { v.close(code, reason); } catch (_) {}
+  }
+  sessions.delete(deviceId);
+  return true;
 }
 
 module.exports = {
@@ -89,6 +121,7 @@ module.exports = {
   forward,
   forwardToDevice,
   forwardToViewers,
-  getSession
+  getSession,
+  getSessionStats,
+  closeSession,
 };
-

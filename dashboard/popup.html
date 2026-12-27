@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Remote Screen — Standalone Pop-up Display</title>
+<title>Android Mirroring — Standalone Pop-up Display</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
 
@@ -69,6 +69,7 @@
     border-radius: 999px;
   }
   .badge-ok { background: rgba(47, 212, 127, 0.18); color: var(--success); border: 1px solid rgba(47, 212, 127, 0.4); }
+  .badge-err { background: rgba(255, 92, 108, 0.18); color: var(--danger); border: 1px solid rgba(255, 92, 108, 0.4); }
 
   .mono {
     font-family: 'JetBrains Mono', monospace;
@@ -221,6 +222,7 @@
   const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const container = document.getElementById("screenContainer");
   const fpsBadge = document.getElementById("fpsBadge");
+  const statusBadge = document.getElementById("statusBadge");
 
   const relayHost = window.location.hostname || "localhost";
   const relayPort = window.location.port ? Number(window.location.port) : 8443;
@@ -281,12 +283,14 @@
   function connect() {
     const doWsConnect = (token) => {
       popupToken = token;
-      const wsUrl = `${relayWs}/ws?role=viewer&d=${deviceId}&t=${token}`;
+      const wsUrl = `${relayWs}/ws?role=viewer&d=${encodeURIComponent(deviceId)}&t=${encodeURIComponent(token)}`;
       ws = new WebSocket(wsUrl);
       ws.binaryType = "blob";
 
       ws.onopen = () => {
         fpsBadge.textContent = "Live";
+        statusBadge.textContent = "LIVE";
+        statusBadge.className = "badge badge-ok";
       };
 
       ws.onmessage = (ev) => {
@@ -295,11 +299,19 @@
         if (!isRendering) renderFrame();
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         fpsBadge.textContent = "Offline";
+        statusBadge.textContent = "OFFLINE";
+        statusBadge.className = "badge badge-err";
         setTimeout(() => {
-          if (popupToken) doWsConnect(popupToken);
-          else connect();
+          if (ev.code === 4001) {
+            popupToken = null;
+            connect();
+          } else if (popupToken) {
+            doWsConnect(popupToken);
+          } else {
+            connect();
+          }
         }, 2000);
       };
     };
@@ -331,20 +343,43 @@
     setTimeout(() => ripple.remove(), 400);
   }
 
+  function getNormalizedCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    const contentW = canvas.width || 720;
+    const contentH = canvas.height || 1600;
+    const elemRatio = rect.width / rect.height;
+    const streamRatio = contentW / contentH;
+    let displayW = rect.width;
+    let displayH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (elemRatio > streamRatio) {
+      displayH = rect.height;
+      displayW = rect.height * streamRatio;
+      offsetX = (rect.width - displayW) / 2;
+    } else {
+      displayW = rect.width;
+      displayH = rect.width / streamRatio;
+      offsetY = (rect.height - displayH) / 2;
+    }
+    const clickX = e.clientX - rect.left - offsetX;
+    const clickY = e.clientY - rect.top - offsetY;
+    return {
+      u: Math.max(0, Math.min(1, clickX / displayW)),
+      v: Math.max(0, Math.min(1, clickY / displayH)),
+    };
+  }
+
   let touchStart = null;
   container.addEventListener("mousedown", (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const u = (e.clientX - rect.left) / rect.width;
-    const v = (e.clientY - rect.top) / rect.height;
+    const { u, v } = getNormalizedCoords(e);
     touchStart = { u, v, time: performance.now(), clientX: e.clientX, clientY: e.clientY };
     showRipple(e.clientX, e.clientY);
   });
 
   container.addEventListener("mouseup", (e) => {
     if (!touchStart || !ws || ws.readyState !== 1) return;
-    const rect = canvas.getBoundingClientRect();
-    const u2 = (e.clientX - rect.left) / rect.width;
-    const v2 = (e.clientY - rect.top) / rect.height;
+    const { u: u2, v: v2 } = getNormalizedCoords(e);
     const duration = performance.now() - touchStart.time;
     const dx = Math.abs(e.clientX - touchStart.clientX);
     const dy = Math.abs(e.clientY - touchStart.clientY);
@@ -358,7 +393,7 @@
         y1: touchStart.v,
         x2: u2,
         y2: v2,
-        duration: Math.max(100, Math.min(800, duration))
+        duration: Math.max(100, Math.min(800, Math.round(duration)))
       }));
     }
     touchStart = null;
