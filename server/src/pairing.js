@@ -1,6 +1,6 @@
 /** Session pairing registry: one active device + up to 8 concurrent viewers per deviceId. */
 const MAX_VIEWERS_PER_SESSION = 8;
-const MAX_BUFFER_BYTES = 256 * 1024; // 256 KB headroom avoids socket backlog under bursts
+const MAX_BUFFER_BYTES = 512 * 1024; // 512 KB headroom supports high-FPS Wi-Fi bursts without premature drops
 
 const sessions = new Map(); // deviceId -> { device: ws|null, viewers: Set<ws>, createdAt: number }
 

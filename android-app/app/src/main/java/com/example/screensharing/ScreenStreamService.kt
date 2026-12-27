@@ -137,7 +137,7 @@ class ScreenStreamService : Service() {
 
         Log.d(TAG, "Screen resolution: ${metrics.widthPixels}x${metrics.heightPixels}, stream resolution: ${streamWidth}x${streamHeight}")
 
-        val reader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 3)
+        val reader = ImageReader.newInstance(streamWidth, streamHeight, PixelFormat.RGBA_8888, 4)
         imageReader = reader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             reader.surface.setFrameRate(
@@ -156,8 +156,9 @@ class ScreenStreamService : Service() {
         )
 
         val isUsb = wsUrl.contains("127.0.0.1") || wsUrl.contains("localhost")
-        val maxBacklogBytes = if (isUsb) 128 * 1024 else 48 * 1024
-        jpegQuality = if (isUsb) 50 else 35
+        // Generous queue headroom avoids frame drops during Wi-Fi TCP bursts while keeping low latency
+        val maxBacklogBytes = if (isUsb) 384 * 1024 else 256 * 1024
+        jpegQuality = if (isUsb) 50 else 30
 
         connectWebSocket(wsUrl)
 
@@ -219,10 +220,12 @@ class ScreenStreamService : Service() {
                 streaming = false
                 Log.e(TAG, "WS failure: ${t.message}", t)
                 if (isDestroyed) return
-                // One-time fallback: if LAN IP fails, try USB reverse tunnel (127.0.0.1:8443)
+                // One-time fallback: if LAN IP fails, try USB reverse tunnel preserving the port
                 if (!attemptedUsbFallback && !url.contains("127.0.0.1") && !url.contains("localhost")) {
                     attemptedUsbFallback = true
-                    val fallbackUrl = url.replaceFirst(Regex("://[^/]+"), "://127.0.0.1:8443")
+                    val portMatch = Regex("://[^:/]+:(\\d+)").find(url)
+                    val fallbackPort = portMatch?.groupValues?.get(1) ?: "8000"
+                    val fallbackUrl = url.replaceFirst(Regex("://[^/]+"), "://127.0.0.1:$fallbackPort")
                     Log.d(TAG, "LAN connection failed. Retrying once via USB reverse tunnel: $fallbackUrl")
                     connectWebSocket(fallbackUrl)
                     return
