@@ -203,15 +203,41 @@ class ScreenStreamService : Service() {
                 streaming = true
                 reconnectAttempts = 0
                 updateNotification("Screen sharing active")
+                // Report wireless control capability so the relay avoids duplicate ADB input
+                val caps = JSONObject()
+                    .put("type", "capabilities")
+                    .put("accessibility", RemoteControlAccessibilityService.isEnabled)
+                webSocket.send(caps.toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val json = JSONObject(text)
-                    if (json.optString("type") == "config" && json.has("quality")) {
-                        val q = json.optInt("quality", jpegQuality)
-                        jpegQuality = q.coerceIn(20, 95)
-                        Log.d(TAG, "Updated JPEG quality to $jpegQuality")
+                    when (json.optString("type")) {
+                        "config" -> if (json.has("quality")) {
+                            val q = json.optInt("quality", jpegQuality)
+                            jpegQuality = q.coerceIn(20, 95)
+                            Log.d(TAG, "Updated JPEG quality to $jpegQuality")
+                        }
+                        "tap" -> RemoteControlAccessibilityService.instance?.performTap(
+                            json.optDouble("x", -1.0),
+                            json.optDouble("y", -1.0)
+                        )
+                        "swipe" -> RemoteControlAccessibilityService.instance?.performSwipe(
+                            json.optDouble("x1", -1.0),
+                            json.optDouble("y1", -1.0),
+                            json.optDouble("x2", -1.0),
+                            json.optDouble("y2", -1.0),
+                            json.optLong("duration", 250L)
+                        )
+                        "key" -> RemoteControlAccessibilityService.instance?.performKey(
+                            json.optString("key", "")
+                        )
+                        "notifications" -> RemoteControlAccessibilityService.instance?.performKey("NOTIFICATIONS")
+                        "collapse-notifications" -> RemoteControlAccessibilityService.instance?.performKey("COLLAPSE_NOTIFICATIONS")
+                        "text" -> RemoteControlAccessibilityService.instance?.performTextInput(
+                            json.optString("text", "")
+                        )
                     }
                 } catch (_: Exception) {}
             }

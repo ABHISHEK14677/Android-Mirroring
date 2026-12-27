@@ -543,6 +543,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 const wss = new WebSocketServer({ server, maxPayload: 4 * 1024 * 1024 });
+const deviceCapabilities = new Map(); // deviceId -> { accessibility: boolean }
 // Prevent ws from re-throwing server EADDRINUSE before server.on("error") handles port fallback
 wss.on("error", (err) => {
   if (err && err.code !== "EADDRINUSE") {
@@ -640,6 +641,10 @@ wss.on("connection", (ws, req) => {
       } else {
         try {
           const msg = JSON.parse(data.toString());
+          if (msg && msg.type === "capabilities") {
+            deviceCapabilities.set(deviceId, { accessibility: Boolean(msg.accessibility) });
+            console.log(`[caps] ${deviceId}: accessibility=${Boolean(msg.accessibility)}`);
+          }
           pairing.forwardToViewers(deviceId, msg);
         } catch (_) {}
       }
@@ -648,25 +653,27 @@ wss.on("connection", (ws, req) => {
         const msg = JSON.parse(data.toString());
         if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
 
+        const hasA11y = Boolean(deviceCapabilities.get(deviceId)?.accessibility);
+
         if (msg.type === "offer" || msg.type === "answer" || msg.type === "candidate" || msg.type.startsWith("webrtc") || msg.type === "config") {
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "tap") {
-          controller.tap(Number(msg.x), Number(msg.y));
+          if (!hasA11y) controller.tap(Number(msg.x), Number(msg.y));
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "swipe") {
-          controller.swipe(Number(msg.x1), Number(msg.y1), Number(msg.x2), Number(msg.y2), Number(msg.duration || 250));
+          if (!hasA11y) controller.swipe(Number(msg.x1), Number(msg.y1), Number(msg.x2), Number(msg.y2), Number(msg.duration || 250));
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "key") {
-          controller.key(msg.key);
+          if (!hasA11y) controller.key(msg.key);
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "text") {
-          controller.text(msg.text);
+          if (!hasA11y) controller.text(msg.text);
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "notifications") {
-          controller.notifications();
+          if (!hasA11y) controller.notifications();
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "collapse-notifications") {
-          controller.collapseNotifications();
+          if (!hasA11y) controller.collapseNotifications();
           pairing.forwardToDevice(deviceId, msg);
         } else if (msg.type === "ping") {
           try {
@@ -683,6 +690,7 @@ wss.on("connection", (ws, req) => {
     pairing.removeSocket(deviceId, ws);
     console.log(`[-] ${role} disconnected: ${deviceId}`);
     if (role === "device") {
+      deviceCapabilities.delete(deviceId);
       sessionStore.markDeviceStateByDeviceId(deviceId, "DISCONNECTED");
       pairing.forwardToViewers(deviceId, { type: "device-disconnected", deviceId, timestamp: Date.now() });
     }

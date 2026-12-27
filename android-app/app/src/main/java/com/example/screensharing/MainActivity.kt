@@ -8,6 +8,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -60,6 +61,20 @@ class MainActivity : AppCompatActivity() {
         val scanQrBtn = findViewById<Button>(R.id.scanQrBtn)
         val startBtn = findViewById<Button>(R.id.startBtn)
         val stopBtn = findViewById<Button>(R.id.stopBtn)
+        val enableTouchBtn = findViewById<Button>(R.id.enableTouchBtn)
+
+        enableTouchBtn.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this,
+                    "Enable \"Android Mirroring\" under Accessibility for cable-free touch",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Open Settings → Accessibility manually", Toast.LENGTH_LONG).show()
+            }
+        }
 
         scanQrBtn.setOnClickListener {
             startActivity(Intent(this, QrScannerActivity::class.java))
@@ -95,6 +110,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val enableTouchBtn = findViewById<Button>(R.id.enableTouchBtn)
+        if (RemoteControlAccessibilityService.isEnabled) {
+            enableTouchBtn.text = "Wireless Touch: Enabled"
+            enableTouchBtn.setBackgroundResource(R.drawable.bg_btn_success)
+            enableTouchBtn.setTextColor(0xFF04150C.toInt())
+        } else {
+            enableTouchBtn.text = "Enable Wireless Touch (Accessibility)"
+            enableTouchBtn.setBackgroundResource(R.drawable.bg_input)
+            enableTouchBtn.setTextColor(0xFFF4F7FC.toInt())
+        }
         if (ScreenStreamService.isRunning) {
             statusText.text = "Streaming…"
         }
